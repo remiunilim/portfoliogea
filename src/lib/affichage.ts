@@ -16,6 +16,7 @@ export const LIBELLES_JOURNAL: Record<string, string> = {
   rendez_vous_publie: "a publié la note d'un rendez-vous de suivi",
   passage_annee: "a fait passer l'étudiant·e d'année",
   compte_modifie: "a modifié le compte",
+  commentaire: "a commenté",
 };
 
 export const COULEURS_COMPETENCE: Record<string, { pastille: string; texte: string; fond: string; bord: string }> = {
