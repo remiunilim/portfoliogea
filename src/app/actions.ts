@@ -32,6 +32,11 @@ import {
   getArgumentaires,
   getDepots,
   getPresentation,
+  ajouterCommentaire,
+  ANNEE_PRESENTATION,
+  getCommentaire,
+  marquerCommentairesLus,
+  supprimerCommentaire,
   getTrace,
   getTraces,
   getUtilisateur,
@@ -457,6 +462,79 @@ export async function publierAnnee(_: EtatFormulaire, formData: FormData): Promi
 }
 
 // ---------- Notifications ----------
+
+// ---------- Commentaires de l'enseignant ----------
+// Facultatifs : le référent (ou l'administrateur) commente une section que l'étudiant·e a publiée
+// — sa présentation, ou une compétence d'une année. L'étudiant·e est prévenu·e (cloche, et
+// courriel selon sa préférence) et voit une bulle rouge tant qu'il ne les a pas lus.
+
+const LONGUEUR_MAX_COMMENTAIRE = 2000;
+
+export async function commenterAction(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
+  const u = await utilisateurCourant();
+  const etudiantId = texte(formData, "etudiant");
+  if (!(await suitEtudiant(u, etudiantId))) return { ok: false, message: "Vous n'êtes pas le référent de cet étudiant." };
+  const etudiant = (await getUtilisateur(etudiantId))!;
+  const section = texte(formData, "section");
+  const contenu = texte(formData, "texte");
+  if (!contenu) return { ok: false, message: "Le commentaire est vide." };
+  if (contenu.length > LONGUEUR_MAX_COMMENTAIRE) {
+    return { ok: false, message: `Le commentaire dépasse ${LONGUEUR_MAX_COMMENTAIRE} caractères.` };
+  }
+
+  let annee: number;
+  let libelle: string;
+  let lien: string;
+  if (section === "presentation") {
+    if (!(await getPresentation(etudiantId))?.publie_le) return { ok: false, message: "La présentation n'est pas encore publiée." };
+    annee = ANNEE_PRESENTATION;
+    libelle = "votre présentation";
+    lien = `/portfolio/${etudiantId}?onglet=presentation`;
+  } else {
+    annee = Number(formData.get("annee"));
+    const c = competenceParCode(section, etudiant.parcours);
+    if (!estAnneeBUT(annee) || !c?.niveaux[annee]) return { ok: false, message: "Compétence ou année inconnue." };
+    if (!(await depotPublie(etudiantId, annee, section))) return { ok: false, message: "Ce dépôt n'est pas encore publié." };
+    libelle = `${c.code} ${c.nomCourt} (BUT${annee})`;
+    lien = `/portfolio/${etudiantId}?annee=${annee}&onglet=${c.code}`;
+  }
+
+  await ajouterCommentaire({ etudiant_id: etudiantId, annee, section, auteur_id: u!.id, texte: contenu });
+  await journaliser({
+    etudiant_id: etudiantId,
+    acteur_id: u!.id,
+    annee: section === "presentation" ? null : annee,
+    competence: section === "presentation" ? null : section,
+    type: "commentaire",
+    detail: contenu.length > 120 ? contenu.slice(0, 117) + "…" : contenu,
+  });
+  await notifier({
+    destinataire_id: etudiantId,
+    titre: `Nouveau commentaire sur ${libelle}`,
+    detail: `${u!.prenom} ${u!.nom} a commenté ${libelle}.`,
+    lien,
+  });
+  refresh();
+  return { ok: true, message: "Commentaire envoyé : l'étudiant·e est prévenu·e." };
+}
+
+// Seul l'auteur (ou l'administrateur) retire un commentaire.
+export async function supprimerCommentaireAction(formData: FormData) {
+  const u = await utilisateurCourant();
+  const commentaire = await getCommentaire(Number(formData.get("id")));
+  if (!u || !commentaire) return;
+  if (commentaire.auteur_id !== u.id && !estAdmin(u)) return;
+  await supprimerCommentaire(commentaire.id);
+  refresh();
+}
+
+// Appelée par la page de l'étudiant·e après affichage : la bulle reste rouge pendant cette
+// visite, puis redevient neutre. Pas de refresh() ici, justement pour ne pas l'effacer aussitôt.
+export async function lireCommentaires(etudiantId: string, annee: number, section: string) {
+  const u = await utilisateurCourant();
+  if (!u || u.id !== etudiantId) return;
+  await marquerCommentairesLus(etudiantId, annee, section);
+}
 
 export async function lireNotifications() {
   const u = await utilisateurCourant();

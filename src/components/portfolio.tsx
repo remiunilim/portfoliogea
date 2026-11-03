@@ -1,14 +1,16 @@
 import {
+  ANNEE_PRESENTATION,
   brouillonNonPublie,
   rendezVousNonPublie,
   type Argumentaire,
+  type Commentaire,
   type EntreeJournal,
   type Evaluation,
   type RendezVous,
   type Trace,
   type Utilisateur,
 } from "@/lib/db";
-import { estEnseignant, peutModifier, suitEtudiant } from "@/lib/session";
+import { estAdmin, estEnseignant, peutModifier, suitEtudiant } from "@/lib/session";
 import {
   codeAC,
   competencesDeLAnnee,
@@ -36,13 +38,16 @@ import {
   taille,
 } from "@/lib/affichage";
 import {
+  BoutonSupprimerCommentaire,
   EditionTrace,
   FormArgumentaire,
+  FormCommentaire,
   FormEvaluation,
   FormNouvelleTrace,
   FormPresentation,
   FormPublierAnnee,
   FormRendezVous,
+  MarqueurCommentairesLus,
 } from "./formulaires";
 
 export type DonneesPortfolio = {
@@ -53,6 +58,7 @@ export type DonneesPortfolio = {
   evaluations: Evaluation[];
   rendezVous: RendezVous[];
   depots: { annee: number; competence: string; publie_le: string }[];
+  commentaires: Commentaire[];
   journal: (EntreeJournal & { acteur_nom: string; acteur_role: string })[];
   modifsEtudiant: Map<string, string>;
   derniereVisite: string | null;
@@ -111,6 +117,99 @@ function StatutPublication({ evaluation }: { evaluation?: Evaluation }) {
   );
 }
 
+// ---------- Commentaires de l'enseignant ----------
+
+const commentairesDe = (donnees: DonneesPortfolio, annee: number, section: string) =>
+  donnees.commentaires.filter((c) => c.annee === annee && c.section === section);
+
+// Bulle placée à côté de la zone de texte : rouge pour l'étudiant·e tant qu'un commentaire n'a pas
+// été lu, neutre ensuite. Un clic descend jusqu'aux commentaires.
+export function BulleCommentaires({ commentaires, pourEtudiant }: { commentaires: Commentaire[]; pourEtudiant: boolean }) {
+  if (commentaires.length === 0) return null;
+  const nonLus = pourEtudiant && commentaires.some((c) => !c.lu_le);
+  const n = commentaires.length;
+  return (
+    <a
+      href="#commentaires"
+      title={nonLus ? "Nouveau commentaire de votre référent·e" : `${n} commentaire${n > 1 ? "s" : ""} de l'enseignant·e`}
+      className={`no-print inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${
+        nonLus ? "bg-rose-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+      }`}
+    >
+      <IconeBulle />
+      {n}
+    </a>
+  );
+}
+
+export function IconeBulle({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+// Commentaires d'une section (présentation ou compétence d'une année). L'enseignant peut commenter
+// une fois la section publiée par l'étudiant·e, sans obligation ; l'étudiant·e les lit ici.
+function ZoneCommentaires({
+  donnees,
+  utilisateur,
+  annee,
+  section,
+  publie,
+}: {
+  donnees: DonneesPortfolio;
+  utilisateur: Utilisateur;
+  annee: number;
+  section: string;
+  publie: boolean;
+}) {
+  const commentaires = commentairesDe(donnees, annee, section);
+  const enseignant = estEnseignant(utilisateur);
+  const peutCommenter = enseignant && publie;
+  if (commentaires.length === 0 && !peutCommenter) return null;
+  const nonLus = !enseignant && commentaires.some((c) => !c.lu_le);
+  return (
+    <section
+      id="commentaires"
+      className={`no-print scroll-mt-4 rounded-xl border p-5 ${nonLus ? "border-rose-200 bg-rose-50" : "border-line bg-surface"}`}
+    >
+      <h2 className="mb-3 flex items-center gap-2 text-base font-semibold">
+        <IconeBulle className={`h-4 w-4 ${nonLus ? "text-rose-600" : "text-muted"}`} />
+        Commentaires de l&apos;enseignant·e
+      </h2>
+      {commentaires.length > 0 && (
+        <ul className="mb-4 space-y-3">
+          {commentaires.map((c) => (
+            <li key={c.id} className="rounded-lg border border-line bg-surface p-3 text-sm">
+              <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span className="font-medium text-foreground">{c.auteur_nom}</span>
+                <span>· {dateRelative(c.cree_le)}</span>
+                {!enseignant && !c.lu_le && <span className="rounded bg-rose-600 px-1.5 text-[10px] font-semibold uppercase text-white">Nouveau</span>}
+                {enseignant && <span>· {c.lu_le ? `lu par l'étudiant·e ${dateRelative(c.lu_le)}` : "pas encore lu"}</span>}
+                {enseignant && (c.auteur_id === utilisateur.id || estAdmin(utilisateur)) && (
+                  <span className="ml-auto">
+                    <BoutonSupprimerCommentaire id={c.id} />
+                  </span>
+                )}
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed">{c.texte}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {peutCommenter && (
+        <>
+          <p className="mb-2 text-xs text-muted">Facultatif : l&apos;étudiant·e est prévenu·e de chaque commentaire et le voit à côté de son texte.</p>
+          <FormCommentaire etudiantId={donnees.etudiant.id} annee={annee} section={section} />
+        </>
+      )}
+      {nonLus && <MarqueurCommentairesLus etudiantId={donnees.etudiant.id} annee={annee} section={section} />}
+    </section>
+  );
+}
+
 // ---------- Présentation ----------
 
 export function VuePresentation({ donnees, utilisateur }: { donnees: DonneesPortfolio; utilisateur: Utilisateur }) {
@@ -120,7 +219,15 @@ export function VuePresentation({ donnees, utilisateur }: { donnees: DonneesPort
   const publiee = !!presentation?.publie_le;
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-      <Carte titre="Présentation de l'étudiant·e">
+      <div className="space-y-6">
+      <Carte
+        titre={
+          <span className="flex items-center gap-2">
+            Présentation de l&apos;étudiant·e
+            <BulleCommentaires commentaires={commentairesDe(donnees, ANNEE_PRESENTATION, "presentation")} pourEtudiant={!enseignant} />
+          </span>
+        }
+      >
         {modifiable ? (
           <FormPresentation
             etudiantId={etudiant.id}
@@ -143,6 +250,8 @@ export function VuePresentation({ donnees, utilisateur }: { donnees: DonneesPort
         )}
         {presentation && (!enseignant || publiee) && <p className="mt-4 text-xs text-muted">Dernière mise à jour : {dateCourte(presentation.maj_le)}</p>}
       </Carte>
+      <ZoneCommentaires donnees={donnees} utilisateur={utilisateur} annee={ANNEE_PRESENTATION} section="presentation" publie={publiee} />
+      </div>
       <Carte titre="Le portfolio en bref" className="h-fit text-sm">
         <ul className="space-y-2 text-muted">
           <li>Un onglet par compétence : un <strong className="text-foreground">argumentaire</strong> réflexif et 1 à {MAX_TRACES_PAR_COMPETENCE} <strong className="text-foreground">traces PDF</strong> qui l&apos;appuient.</li>
@@ -199,7 +308,10 @@ export function VueCompetence({
         <Carte
           titre={
             <span className="flex items-center justify-between">
-              Argumentaire
+              <span className="flex items-center gap-2">
+                Argumentaire
+                <BulleCommentaires commentaires={commentairesDe(donnees, annee, competence.code)} pourEtudiant={!enseignant} />
+              </span>
               {argumentaire && visibleParReferent && (
                 <span className="text-xs font-normal text-muted">Modifié {dateRelative(argumentaire.maj_le)}</span>
               )}
@@ -219,6 +331,8 @@ export function VueCompetence({
             <p className="text-sm text-muted">Aucun argumentaire déposé.</p>
           )}
         </Carte>
+
+        <ZoneCommentaires donnees={donnees} utilisateur={utilisateur} annee={annee} section={competence.code} publie={publie} />
 
         <Carte
           titre={

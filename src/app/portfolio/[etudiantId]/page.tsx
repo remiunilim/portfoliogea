@@ -2,9 +2,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { EnTete } from "@/components/EnTete";
 import { MarqueurConsultation } from "@/components/formulaires";
-import { VueCompetence, VueComplete, VuePresentation, VueSuivi, type DonneesPortfolio } from "@/components/portfolio";
+import { IconeBulle, VueCompetence, VueComplete, VuePresentation, VueSuivi, type DonneesPortfolio } from "@/components/portfolio";
 import {
+  ANNEE_PRESENTATION,
   getArgumentaires,
+  getCommentaires,
   getDepots,
   getRendezVous,
   getDerniereConsultation,
@@ -50,6 +52,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
     evaluations: await getEvaluations(etudiantId),
     rendezVous: await getRendezVous(etudiantId),
     depots,
+    commentaires: await getCommentaires(etudiantId),
     journal: enseignant
       ? journalVisible(await getJournal({ etudiantId, limite: 200 }), depotsPublies, !!presentation?.publie_le)
       : [],
@@ -70,6 +73,9 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
     const modif = donnees.modifsEtudiant.get(`${a}-${code}`);
     return !!modif && (!derniereVisite || modif > derniereVisite);
   };
+  // Sections où l'étudiant·e a un commentaire non lu : une bulle rouge sur l'onglet correspondant.
+  const commentaireNonLu = (a: number, section: string) =>
+    !enseignant && donnees.commentaires.some((c) => c.annee === a && c.section === section && !c.lu_le);
   const lien = (params: { annee?: number; onglet?: string }) =>
     `/portfolio/${etudiantId}?annee=${params.annee ?? annee}&onglet=${params.onglet ?? onglet}`;
 
@@ -134,6 +140,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
         <nav className="no-print mb-6 flex flex-wrap gap-x-1 border-b border-line" aria-label="Onglets du portfolio">
           <Onglet href={lien({ onglet: "presentation" })} actif={onglet === "presentation"}>
             Présentation
+            {commentaireNonLu(ANNEE_PRESENTATION, "presentation") && <PastilleCommentaire />}
           </Onglet>
           {competences.map((c) => {
             const etat = etatCellule(annee, c.code);
@@ -147,6 +154,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
                 >
                   {etat === "complet" ? "●" : etat === "partiel" ? "◐" : "○"}
                 </span>
+                {commentaireNonLu(annee, c.code) && <PastilleCommentaire />}
                 {estNouveau(annee, c.code) && (
                   <span className="rounded bg-rose-600 px-1.5 text-[10px] font-semibold uppercase text-white">Nouveau</span>
                 )}
@@ -192,5 +200,13 @@ function Onglet({ href, actif, children }: { href: string; actif: boolean; child
     >
       {children}
     </Link>
+  );
+}
+
+function PastilleCommentaire() {
+  return (
+    <span title="Nouveau commentaire de votre référent·e" className="inline-flex items-center rounded-full bg-rose-600 p-1 text-white">
+      <IconeBulle className="h-2.5 w-2.5" />
+    </span>
   );
 }

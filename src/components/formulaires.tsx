@@ -3,15 +3,18 @@
 import { useActionConservee } from "./useActionConservee";
 import { useEffect, useState } from "react";
 import {
+  commenterAction,
   deposerTrace,
   enregistrerRendezVousAction,
   evaluer,
+  lireCommentaires,
   lireNotifications,
   marquerPortfolioConsulte,
   modifierTraceAction,
   publierAnnee,
   sauverArgumentaire,
   sauverPresentation,
+  supprimerCommentaireAction,
   supprimerTraceAction,
   type EtatFormulaire,
 } from "@/app/actions";
@@ -394,5 +397,50 @@ export function MarqueurConsultation({ etudiantId }: { etudiantId: string }) {
   useEffect(() => {
     marquerPortfolioConsulte(etudiantId);
   }, [etudiantId]);
+  return null;
+}
+
+// ---------- Commentaires de l'enseignant ----------
+
+export function FormCommentaire(props: { etudiantId: string; annee: number; section: string }) {
+  const [etat, action, enCours] = useActionConservee(commenterAction, null, { viderSiSucces: true });
+  return (
+    <form onSubmit={action} className="space-y-2">
+      <input type="hidden" name="etudiant" value={props.etudiantId} />
+      <input type="hidden" name="annee" value={props.annee} />
+      <input type="hidden" name="section" value={props.section} />
+      <textarea
+        name="texte"
+        rows={3}
+        maxLength={2000}
+        required
+        className={champ}
+        placeholder="Un conseil, une question, un point à reprendre… (facultatif)"
+      />
+      <div className="flex flex-wrap items-center gap-3">
+        <button className={bouton} disabled={enCours}>
+          {enCours ? "Envoi…" : "Envoyer le commentaire"}
+        </button>
+        <Retour etat={etat} />
+      </div>
+    </form>
+  );
+}
+
+export function BoutonSupprimerCommentaire({ id }: { id: number }) {
+  return (
+    <form action={supprimerCommentaireAction}>
+      <input type="hidden" name="id" value={id} />
+      <button className="text-xs text-red-700 hover:underline">Retirer</button>
+    </form>
+  );
+}
+
+// Marque les commentaires de la section comme lus après affichage : la bulle rouge reste visible
+// pendant cette visite et redevient neutre à la suivante.
+export function MarqueurCommentairesLus({ etudiantId, annee, section }: { etudiantId: string; annee: number; section: string }) {
+  useEffect(() => {
+    lireCommentaires(etudiantId, annee, section);
+  }, [etudiantId, annee, section]);
   return null;
 }

@@ -287,6 +287,20 @@ async function creerSchema(pool: Pool) {
       expire_le VARCHAR(32) NOT NULL,
       INDEX (utilisateur_id)
     ) ENGINE=InnoDB`,
+    // Commentaires de l'enseignant sur une section publiée du portfolio : la présentation
+    // (annee = 0, section = 'presentation') ou une compétence d'une année (section = code C1…C5).
+    // lu_le : date à laquelle l'étudiant·e a vu le commentaire (bulle rouge tant qu'il est vide).
+    `CREATE TABLE IF NOT EXISTS commentaires (
+      id INT PRIMARY KEY AUTO_INCREMENT,
+      etudiant_id VARCHAR(64) NOT NULL,
+      annee TINYINT NOT NULL,
+      section VARCHAR(20) NOT NULL,
+      auteur_id VARCHAR(64) NOT NULL,
+      texte TEXT NOT NULL,
+      cree_le VARCHAR(32) NOT NULL,
+      lu_le VARCHAR(32),
+      INDEX commentaires_section (etudiant_id, annee, section)
+    ) ENGINE=InnoDB`,
   ];
   for (const sql of tables) await pool.query(sql);
   // Colonnes ajoutées après la création initiale de la table (sans effet si déjà présentes :
@@ -382,6 +396,61 @@ export async function utilisateurDeSession(jetonHash: string): Promise<Utilisate
 export async function supprimerSession(jetonHash: string) {
   const pool = await obtenirPool();
   await pool.query("DELETE FROM sessions WHERE jeton_hash = ?", [jetonHash]);
+}
+
+// ---------- Commentaires de l'enseignant ----------
+
+// Section de la présentation : elle n'appartient à aucune année de BUT.
+export const ANNEE_PRESENTATION = 0;
+
+export type Commentaire = {
+  id: number;
+  etudiant_id: string;
+  annee: number;
+  section: string;
+  auteur_id: string;
+  auteur_nom: string;
+  texte: string;
+  cree_le: string;
+  lu_le: string | null;
+};
+
+export async function getCommentaires(etudiantId: string): Promise<Commentaire[]> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query(
+    `SELECT c.*, CONCAT(u.prenom, ' ', u.nom) AS auteur_nom FROM commentaires c
+     LEFT JOIN utilisateurs u ON u.id = c.auteur_id
+     WHERE c.etudiant_id = ? ORDER BY c.cree_le`,
+    [etudiantId],
+  );
+  return lignes as Commentaire[];
+}
+
+export async function getCommentaire(id: number): Promise<Commentaire | undefined> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query("SELECT *, '' AS auteur_nom FROM commentaires WHERE id = ?", [id]);
+  return (lignes as Commentaire[])[0];
+}
+
+export async function ajouterCommentaire(c: Pick<Commentaire, "etudiant_id" | "annee" | "section" | "auteur_id" | "texte">) {
+  const pool = await obtenirPool();
+  await pool.query(
+    "INSERT INTO commentaires (etudiant_id, annee, section, auteur_id, texte, cree_le) VALUES (?, ?, ?, ?, ?, ?)",
+    [c.etudiant_id, c.annee, c.section, c.auteur_id, c.texte, maintenant()],
+  );
+}
+
+export async function supprimerCommentaire(id: number) {
+  const pool = await obtenirPool();
+  await pool.query("DELETE FROM commentaires WHERE id = ?", [id]);
+}
+
+export async function marquerCommentairesLus(etudiantId: string, annee: number, section: string) {
+  const pool = await obtenirPool();
+  await pool.query(
+    "UPDATE commentaires SET lu_le = ? WHERE etudiant_id = ? AND annee = ? AND section = ? AND lu_le IS NULL",
+    [maintenant(), etudiantId, annee, section],
+  );
 }
 
 export function cheminFichier(traceId: string) {
@@ -1032,6 +1101,7 @@ export async function supprimerEtudiant(id: string) {
     await conn.query("DELETE FROM notifications WHERE lien LIKE CONCAT('/portfolio/', ?, '%')", [id]);
     await conn.query("DELETE FROM courriels WHERE destinataire_id = ?", [id]);
     await conn.query("DELETE FROM sessions WHERE utilisateur_id = ?", [id]);
+    await conn.query("DELETE FROM commentaires WHERE etudiant_id = ?", [id]);
     await conn.query("DELETE FROM utilisateurs WHERE id = ? AND role = 'etudiant'", [id]);
     await conn.commit();
   } catch (e) {
@@ -1057,6 +1127,7 @@ export async function supprimerEnseignant(id: string): Promise<boolean> {
     await conn.query("DELETE FROM notifications WHERE destinataire_id = ?", [id]);
     await conn.query("DELETE FROM courriels WHERE destinataire_id = ?", [id]);
     await conn.query("DELETE FROM sessions WHERE utilisateur_id = ?", [id]);
+    await conn.query("DELETE FROM commentaires WHERE auteur_id = ?", [id]);
     await conn.query("DELETE FROM utilisateurs WHERE id = ? AND role <> 'etudiant'", [id]);
     await conn.commit();
   } catch (e) {
@@ -1492,6 +1563,7 @@ export type DonneesTransfert = {
   evaluations: Evaluation[];
   rendez_vous: RendezVous[];
   journal: Omit<EntreeJournal, "id">[];
+  commentaires?: Omit<Commentaire, "id" | "auteur_nom">[];
 };
 
 export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
@@ -1516,6 +1588,7 @@ export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
       "SELECT etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le FROM rendez_vous",
     ),
     journal: await requete("SELECT etudiant_id, acteur_id, annee, competence, type, detail, cree_le FROM journal"),
+    commentaires: await requete("SELECT etudiant_id, annee, section, auteur_id, texte, cree_le, lu_le FROM commentaires"),
   };
 }
 
@@ -1648,6 +1721,22 @@ export async function importerToutesLesDonnees(
            enseignant_id = VALUES(enseignant_id), maj_le = VALUES(maj_le), note_publiee = VALUES(note_publiee),
            commentaire_publie = VALUES(commentaire_publie), publie_le = VALUES(publie_le)`,
         [etudiantId, r.annee, r.numero, r.date_rdv, r.note, r.commentaire, enseignantId, r.maj_le, r.note_publiee, r.commentaire_publie, r.publie_le],
+      );
+    }
+
+    for (const c of donnees.commentaires ?? []) {
+      const etudiantId = remap.get(c.etudiant_id);
+      if (!etudiantId) continue;
+      const auteurId = remap.get(c.auteur_id) ?? c.auteur_id;
+      // Un même commentaire importé deux fois n'est pas dupliqué.
+      const [deja] = await conn.query(
+        "SELECT 1 FROM commentaires WHERE etudiant_id = ? AND annee = ? AND section = ? AND auteur_id = ? AND cree_le = ?",
+        [etudiantId, c.annee, c.section, auteurId, c.cree_le],
+      );
+      if ((deja as unknown[]).length) continue;
+      await conn.query(
+        "INSERT INTO commentaires (etudiant_id, annee, section, auteur_id, texte, cree_le, lu_le) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [etudiantId, c.annee, c.section, auteurId, c.texte, c.cree_le, c.lu_le],
       );
     }
 
