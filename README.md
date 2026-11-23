@@ -127,6 +127,16 @@ sudo deploy/mettre-a-jour.sh
 
 Ce script récupère la dernière version sur GitHub (`git pull`), réinstalle les dépendances si besoin, recompile et redémarre le service. Par prudence avant une mise à jour importante, une sauvegarde rapide de la base reste une bonne habitude : `mysqldump -u folio_gea -p folio_gea > sauvegarde-$(date +%Y%m%d).sql`.
 
+## Serveur de démonstration (données fictives)
+
+Un second site, `test.folio-gea.fr`, peut tourner sur le même serveur que le site en ligne sans y toucher (dossier `/srv/folio-gea-test`, port 3201, base `folio_gea_test`). Il fonctionne en mode démonstration (`MODE_DEMO=1`) : une vingtaine d'étudiant·e·s fictif·ve·s des trois années et des parcours GEMA, GPRH et GC2F, avec dépôts publiés, brouillons, évaluations et rendez-vous, et une page de connexion où l'on choisit un compte fictif (administrateur, enseignant·e, étudiant·e). Un bandeau rappelle sur chaque page que tout est fictif. Aucun mail n'est envoyé.
+
+- Installation : `deploy/installer-serveur-test.sh` (voir l'en-tête du script), puis `deploy/apache-folio-gea-test.conf` et certbot.
+- Remettre les données fictives à neuf (avant une démonstration) : `sudo bash /srv/folio-gea-test/deploy/installer-serveur-test.sh --reinitialiser`.
+- Suivre une nouvelle version : `… --mettre-a-jour`.
+
+Le mode démonstration n'est jamais actif sur le site réel (`MODE_DEMO` absent de son `.env.local`) : la page de connexion y reste celle du lien par mail.
+
 ## Reporté aux étapes suivantes
 
 - Choix et mise en place du serveur OVH (VPS ou Public Cloud), nom de domaine, certificat HTTPS, sauvegardes de la base MariaDB

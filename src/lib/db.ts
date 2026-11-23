@@ -124,6 +124,7 @@ async function creerPool(): Promise<Pool> {
   await completerDemo(pool);
   await completerDemoRendezVous(pool);
   await completerDemoParcours(pool);
+  await completerDemoPromotions(pool);
   // Étudiants créés avant l'ajout du parcours : seul le référentiel GEMA est configuré.
   await pool.query("UPDATE utilisateurs SET parcours = 'GEMA' WHERE role = 'etudiant' AND parcours IS NULL");
 
@@ -1305,6 +1306,155 @@ export async function consommerJetonInscription(jetonHache: string): Promise<voi
 }
 
 // ---------- Jeu de démonstration ----------
+
+// Serveur de démonstration (MODE_DEMO=1) : promotions plus fournies, pour que le tableau de suivi
+// soit parlant (dépôts publiés, à évaluer, brouillons, rendez-vous…). Ajouté une seule fois, en mode
+// démonstration seulement, et uniquement sur une base qui contient déjà le jeu de démonstration.
+// Publie aussi les dépôts du jeu de base : sur une base neuve, la table « depots » existe avant eux,
+// ils resteraient sinon en brouillon, invisibles de l'enseignant·e.
+async function completerDemoPromotions(pool: Pool) {
+  if (!modeDemo()) return;
+  const existe = async (sql: string) => {
+    const [lignes] = await pool.query(sql);
+    return (lignes as unknown[]).length > 0;
+  };
+  if (!(await existe("SELECT 1 FROM utilisateurs WHERE id = 'etu-benali'"))) return;
+  if (await existe("SELECT 1 FROM utilisateurs WHERE id = 'etu-demo-01'")) return;
+
+  const ilYa = (j: number) => new Date(Date.now() - j * 86400000).toISOString();
+
+  // Dépôts du jeu de base publiés (sauf Lucas Girard, gardé en brouillon pour la démonstration).
+  for (const table of ["argumentaires", "traces"]) {
+    await pool.query(
+      `INSERT IGNORE INTO depots (etudiant_id, annee, competence, publie_le)
+       SELECT DISTINCT etudiant_id, annee, competence, ? FROM ${table} WHERE etudiant_id <> 'etu-girard'`,
+      [ilYa(1)],
+    );
+  }
+  await pool.query("UPDATE presentations SET publie_le = maj_le WHERE publie_le IS NULL");
+
+  const TEXTES: Record<string, string> = {
+    C1: "Lors de la SAÉ de diagnostic, j'ai analysé une entreprise locale : environnement économique, statut juridique, parties prenantes. J'ai appris à croiser des sources (site institutionnel, entretien avec le dirigeant, données INSEE) avant de conclure.",
+    C2: "J'ai aidé à préparer une décision d'investissement en comparant trois devis à l'aide d'indicateurs simples (coût total, délai, qualité). Présenter mes calculs au groupe m'a obligé à justifier chaque hypothèse.",
+    C3: "En projet tutoré, j'ai tenu le planning et le budget de l'équipe. J'ai mis en place un tableau de suivi partagé qui nous a permis de repérer un retard deux semaines avant la date de rendu.",
+    "C4-GEMA": "En stage, j'ai participé au lancement d'une offre de services : étude de marché rapide, fixation du prix et prévisionnel sur un an. J'ai défendu mes choix devant la responsable commerciale.",
+    "C5-GEMA": "J'ai animé une réunion d'équipe pour réorganiser l'accueil des clients en magasin, puis suivi la mise en œuvre pendant un mois avec deux indicateurs de satisfaction.",
+    "C4-GPRH": "Au service RH de mon entreprise d'accueil, j'ai préparé les éléments variables de paie et contrôlé les bulletins avant validation, en m'appuyant sur la convention collective.",
+    "C5-GPRH": "J'ai conçu le parcours d'intégration des nouveaux arrivants (livret d'accueil, entretien d'étape à un mois) et mesuré leur satisfaction à trois mois.",
+    "C4-GC2F": "Pendant la SAÉ de révision des comptes, j'ai contrôlé le cycle ventes-clients d'une PME : lettrage, justification des soldes, repérage d'anomalies de séparation des exercices.",
+    "C5-GC2F": "J'ai construit le budget de trésorerie sur douze mois de mon entreprise d'accueil et proposé un plan de financement pour un nouvel équipement.",
+  };
+  const TRACES: Record<string, string> = {
+    C1: "Rapport de diagnostic d'organisation",
+    C2: "Tableau comparatif d'aide à la décision",
+    C3: "Planning et budget du projet tutoré",
+    C4: "Dossier professionnel – compétence de parcours",
+    C5: "Synthèse de mission en entreprise",
+  };
+
+  type Depot = { comp: string; trace?: boolean; publie?: boolean; eval?: [string, number, boolean] };
+  type Etu = { id: string; prenom: string; nom: string; annee: number; groupe: string; parcours: string; ref: string; presentation?: boolean; depots: Depot[]; rdv?: number[] };
+  const etudiants: Etu[] = [
+    { id: "etu-demo-01", prenom: "Camille", nom: "Roche", annee: 1, groupe: "TD1", parcours: "GEMA", ref: "ens-bernard", presentation: true, rdv: [12],
+      depots: [{ comp: "C1", trace: true, publie: true, eval: ["acquis", 13, true] }, { comp: "C2", publie: true }] },
+    { id: "etu-demo-02", prenom: "Enzo", nom: "Blanc", annee: 1, groupe: "TD2", parcours: "GEMA", ref: "ens-lambert",
+      depots: [{ comp: "C1", trace: true, publie: true }, { comp: "C2", trace: true, publie: true }, { comp: "C3", publie: true }] },
+    { id: "etu-demo-03", prenom: "Jade", nom: "Mercier", annee: 1, groupe: "TD1", parcours: "GEMA", ref: "ens-bernard",
+      depots: [{ comp: "C1", trace: true, publie: false }] },
+    { id: "etu-demo-04", prenom: "Louis", nom: "Faure", annee: 1, groupe: "TD2", parcours: "GEMA", ref: "ens-lambert", depots: [] },
+    { id: "etu-demo-05", prenom: "Emma", nom: "Chevalier", annee: 1, groupe: "TD1", parcours: "GEMA", ref: "ens-bernard", presentation: true, rdv: [15],
+      depots: [
+        { comp: "C1", trace: true, publie: true, eval: ["acquis", 15, true] },
+        { comp: "C2", trace: true, publie: true, eval: ["en_cours", 11, true] },
+        { comp: "C3", trace: true, publie: true, eval: ["acquis", 14, false] },
+      ] },
+    { id: "etu-demo-06", prenom: "Clara", nom: "Gauthier", annee: 2, groupe: "TD1", parcours: "GEMA", ref: "ens-bernard", presentation: true, rdv: [14],
+      depots: [{ comp: "C1", trace: true, publie: true }, { comp: "C4", trace: true, publie: true, eval: ["acquis", 14, true] }] },
+    { id: "etu-demo-07", prenom: "Rayan", nom: "Bonnet", annee: 2, groupe: "TD2", parcours: "GC2F", ref: "ens-lambert", rdv: [11],
+      depots: [{ comp: "C1", publie: true }, { comp: "C2", trace: true, publie: true }, { comp: "C5", trace: true, publie: true }] },
+    { id: "etu-demo-08", prenom: "Zoé", nom: "Marchand", annee: 2, groupe: "TD3", parcours: "GPRH", ref: "ens-bernard",
+      depots: [{ comp: "C4", trace: true, publie: true }] },
+    { id: "etu-demo-09", prenom: "Tom", nom: "Henry", annee: 2, groupe: "TD1", parcours: "GEMA", ref: "ens-lambert", depots: [] },
+    { id: "etu-demo-10", prenom: "Lina", nom: "Rousseau", annee: 3, groupe: "TD2", parcours: "GC2F", ref: "ens-lambert", presentation: true, rdv: [15, 16],
+      depots: [
+        { comp: "C1", trace: true, publie: true, eval: ["acquis", 15, true] },
+        { comp: "C2", trace: true, publie: true, eval: ["depasse", 17, true] },
+        { comp: "C3", trace: true, publie: true, eval: ["acquis", 14, true] },
+        { comp: "C4", trace: true, publie: true, eval: ["en_cours", 12, false] },
+        { comp: "C5", trace: true, publie: true },
+      ] },
+    { id: "etu-demo-11", prenom: "Noah", nom: "Vincent", annee: 3, groupe: "TD1", parcours: "GEMA", ref: "ens-bernard", rdv: [13],
+      depots: [{ comp: "C3", trace: true, publie: true }, { comp: "C4", trace: true, publie: true }] },
+    { id: "etu-demo-12", prenom: "Alice", nom: "Fontaine", annee: 3, groupe: "TD2", parcours: "GPRH", ref: "ens-lambert",
+      depots: [{ comp: "C5", trace: true, publie: true }, { comp: "C4", publie: false }] },
+  ];
+
+  for (const [i, e] of etudiants.entries()) {
+    const ident = `${e.prenom}.${e.nom}`.toLowerCase().normalize("NFD").replace(/[^a-z.]/g, "");
+    await pool.query(
+      `INSERT INTO utilisateurs (id, nom, prenom, email, role, annee_but, groupe, parcours, referent_id, pref_courriel)
+       VALUES (?, ?, ?, ?, 'etudiant', ?, ?, ?, ?, 'immediat')`,
+      [e.id, e.nom, e.prenom, `${ident}@etu.exemple.fr`, e.annee, e.groupe, e.parcours, e.ref],
+    );
+    if (e.presentation) {
+      await pool.query("INSERT INTO presentations (etudiant_id, texte, projet_pro, maj_le, publie_le) VALUES (?, ?, ?, ?, ?)", [
+        e.id,
+        `Étudiant·e en BUT${e.annee} GEA${e.annee >= 2 ? ` parcours ${e.parcours}` : ""}, je m'intéresse à la gestion des petites entreprises et au travail en équipe.`,
+        e.annee === 1 ? "Poursuivre en BUT2 et choisir un parcours en lien avec la gestion d'entreprise." : "Intégrer une PME de la région après le BUT, puis évoluer vers un poste d'encadrement.",
+        ilYa(30 + i),
+        ilYa(30 + i),
+      ]);
+    }
+    for (const [k, d] of e.depots.entries()) {
+      const jours = 2 + ((i * 3 + k * 5) % 25);
+      const texteArg = TEXTES[d.comp] ?? TEXTES[`${d.comp}-${e.parcours}`];
+      await pool.query("INSERT INTO argumentaires (etudiant_id, annee, competence, texte, maj_le) VALUES (?, ?, ?, ?, ?)", [e.id, e.annee, d.comp, texteArg, ilYa(jours)]);
+      await pool.query(
+        "INSERT INTO journal (etudiant_id, acteur_id, annee, competence, type, detail, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [e.id, e.id, e.annee, d.comp, "argumentaire_cree", `${texteArg.split(/\s+/).length} mots`, ilYa(jours)],
+      );
+      if (d.trace) {
+        const id = randomUUID();
+        const titre = TRACES[d.comp];
+        const contenu = genererPdfDemo(titre, [`Trace déposée pour la compétence ${d.comp} (BUT${e.annee})`, `${e.prenom} ${e.nom} (étudiant·e fictif·ve)`, "Document de démonstration généré automatiquement."]);
+        fs.writeFileSync(cheminFichier(id), contenu);
+        const nomFichier = titre.toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".pdf";
+        await pool.query(
+          `INSERT INTO traces (id, etudiant_id, annee, competence, titre, description, fichier_nom, taille, depose_le, maj_le)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, e.id, e.annee, d.comp, titre, "Document de démonstration.", nomFichier, contenu.length, ilYa(jours), ilYa(jours)],
+        );
+        await pool.query(
+          "INSERT INTO journal (etudiant_id, acteur_id, annee, competence, type, detail, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [e.id, e.id, e.annee, d.comp, "trace_ajoutee", titre, ilYa(jours)],
+        );
+      }
+      if (d.publie) {
+        await pool.query("INSERT INTO depots (etudiant_id, annee, competence, publie_le) VALUES (?, ?, ?, ?)", [e.id, e.annee, d.comp, ilYa(jours)]);
+      }
+      if (d.eval) {
+        const [niveau, note, publiee] = d.eval;
+        const commentaire = note >= 14 ? "Argumentaire clair et trace pertinente." : "Démarche engagée ; préciser ce que vous avez appris et l'appuyer sur la trace.";
+        const quand = ilYa(Math.max(1, jours - 1));
+        await pool.query(
+          `INSERT INTO evaluations (etudiant_id, annee, competence, niveau, note, commentaire, enseignant_id, maj_le, niveau_publie, note_publiee, commentaire_publie, publiee_le, publiee_par)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [e.id, e.annee, d.comp, niveau, note, commentaire, e.ref, quand,
+            publiee ? niveau : null, publiee ? note : null, publiee ? commentaire : null, publiee ? quand : null, publiee ? e.ref : null],
+        );
+      }
+    }
+    for (const [r, note] of (e.rdv ?? []).entries()) {
+      const jours = r === 0 ? 40 + i : 5 + i;
+      const commentaire = r === 0 ? "Premier point : objectifs de l'année fixés, traces à compléter." : "Bonne progression depuis le premier rendez-vous.";
+      await pool.query(
+        `INSERT INTO rendez_vous (etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [e.id, e.annee, r + 1, ilYa(jours).slice(0, 10), note, commentaire, e.ref, ilYa(jours), note, commentaire, ilYa(jours)],
+      );
+    }
+  }
+}
 
 // Rendez-vous de suivi de démonstration (ajoutés une seule fois, base neuve ou existante).
 // Étudiants de test des parcours GPRH et GC2F (ajoutés une seule fois, base neuve ou existante).

@@ -40,6 +40,7 @@ import {
   journaliser,
   marquerConsulte,
   marquerNotificationsLues,
+  modeDemo,
   modifierTrace,
   notifier,
   publierDepot,
@@ -75,6 +76,19 @@ const nbMots = (t: string) => (t ? t.split(/\s+/).length : 0);
 export async function seDeconnecter() {
   await fermerSession();
   redirect("/connexion");
+}
+
+// ---------- Connexion de démonstration (serveur de démonstration, comptes fictifs) ----------
+
+// Choix d'un compte fictif, sans lien par mail : seulement en mode démonstration (MODE_DEMO=1 sur
+// un serveur, jamais en production). La page /connexion ne propose ce choix qu'en mode
+// démonstration, mais une Server Action reste appelable directement, d'où ce contrôle côté serveur.
+export async function seConnecterDemo(formData: FormData) {
+  if (!modeDemo()) return;
+  const u = await getUtilisateur(texte(formData, "utilisateur"));
+  if (!u || !u.actif) return;
+  await ouvrirSession(u.id);
+  redirect(u.role === "etudiant" ? `/portfolio/${u.id}` : "/enseignant");
 }
 
 // Démarre une connexion : envoie un lien de connexion (compte existant) ou, pour une adresse

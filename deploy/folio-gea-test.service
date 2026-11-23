@@ -1,0 +1,28 @@
+# Serveur de démonstration de Folio GEA (test.folio-gea.fr), à côté du site en ligne : données fictives
+# uniquement (MODE_DEMO=1 dans /srv/folio-gea-test/.env.local). Dossier, utilisateur, port (3201) et base
+# séparés ; il ne touche ni à la base ni aux fichiers du site en ligne.
+# Installation et entretien : deploy/installer-serveur-test.sh
+
+[Unit]
+Description=Folio GEA - serveur de démonstration (Next.js)
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+User=folio-gea-test
+Group=folio-gea-test
+WorkingDirectory=/srv/folio-gea-test
+EnvironmentFile=/srv/folio-gea-test/.env.local
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3201
+Restart=on-failure
+RestartSec=5
+ProtectSystem=full
+ReadWritePaths=/srv/folio-gea-test/data
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
