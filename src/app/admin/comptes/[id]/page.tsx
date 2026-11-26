@@ -2,9 +2,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { EnTete } from "@/components/EnTete";
 import { FormActivation, FormModifierCompte, FormSuppression } from "@/components/admin";
-import { cg2pEstActif, getUtilisateur, historiqueCompte, listerEnseignants } from "@/lib/db";
+import { getUtilisateur, historiqueCompte, listerEnseignants, listerEvaluateursPairs, parcoursProposes, tousLesReferentiels } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
-import { PARCOURS_GEA } from "@/lib/import-etudiants";
 
 // Fiche d'un compte : modification, désactivation, suppression (administrateur).
 export default async function FicheCompte(props: PageProps<"/admin/comptes/[id]">) {
@@ -16,7 +15,7 @@ export default async function FicheCompte(props: PageProps<"/admin/comptes/[id]"
   if (!compte) notFound();
   // CG2P reste proposé pour un compte déjà affecté à ce parcours, même désactivé entre-temps.
   const parcoursDisponibles =
-    (await cg2pEstActif()) || compte.parcours === "CG2P" ? PARCOURS_GEA : PARCOURS_GEA.filter((p) => p !== "CG2P");
+    await parcoursProposes(compte.parcours);
   const etudiant = compte.role === "etudiant";
   const h = await historiqueCompte(compte.id);
   const resume = etudiant
@@ -56,6 +55,8 @@ export default async function FicheCompte(props: PageProps<"/admin/comptes/[id]"
             compte={{ ...compte }}
             enseignants={(await listerEnseignants()).map((e) => ({ id: e.id, nom: `${e.prenom} ${e.nom}` }))}
             parcours={parcoursDisponibles}
+            referentiels={tousLesReferentiels().map((r) => ({ id: r.code, nom: r.libelle }))}
+            evaluateurs={(await listerEvaluateursPairs()).map((e) => ({ id: e.id, nom: `${e.prenom} ${e.nom} (BUT${e.annee_but} ${e.parcours ?? ""})` }))}
           />
         </section>
 

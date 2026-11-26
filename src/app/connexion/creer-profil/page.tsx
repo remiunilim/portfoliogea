@@ -2,9 +2,8 @@ import Link from "next/link";
 import { BoutonTheme } from "@/components/BoutonTheme";
 import { FormCreerProfil } from "@/components/connexion";
 import { COOKIE_THEME, lireTheme } from "@/lib/theme";
-import { cg2pEstActif, listerEnseignants } from "@/lib/db";
+import { listerEnseignants, parcoursProposes } from "@/lib/db";
 import { emailDuJetonInscription } from "@/lib/lien-connexion";
-import { PARCOURS_GEA } from "@/lib/import-etudiants";
 import { cookies } from "next/headers";
 
 // Formulaire de création d'un profil étudiant, atteint depuis le lien d'inscription envoyé par
@@ -48,7 +47,7 @@ export default async function CreerProfil(props: PageProps<"/connexion/creer-pro
           <FormCreerProfil
             jeton={jetonTexte}
             enseignants={(await listerEnseignants()).map((e) => ({ id: e.id, nom: `${e.prenom} ${e.nom}` }))}
-            parcours={(await cg2pEstActif()) ? PARCOURS_GEA : PARCOURS_GEA.filter((p) => p !== "CG2P")}
+            parcours={await parcoursProposes()}
           />
         </>
       )}

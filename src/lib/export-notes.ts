@@ -1,11 +1,10 @@
 import ExcelJS from "exceljs";
-import { getEvaluations, getRendezVous, type Utilisateur } from "./db";
-import { ANNEES, competencesDeLAnnee, infosParcours, libelleEvaluation, noteFinale, PARCOURS_CONFIGURES, RENDEZ_VOUS } from "./referentiel";
+import { getEvaluations, getRendezVous, referentielDe, type Utilisateur } from "./db";
+import { ANNEES, competencesDeLAnnee, infosParcours, libelleEvaluation, noteFinale, RENDEZ_VOUS } from "./referentiel";
 
 // Export Excel des notes (brouillons et publiées) d'une liste d'étudiants, une feuille par année
 // de BUT. Utilisé par un enseignant référent (ses étudiants) et par l'administrateur (tous les
 // étudiants, ou un filtre par référent/parcours) — voir /enseignant/export.
-const CODES_COMPETENCES = ["C1", "C2", "C3", "C4", "C5"];
 
 export async function genererNotesExcel(etudiants: Utilisateur[], nomReferent: (id: string | null) => string): Promise<Buffer> {
   const classeur = new ExcelJS.Workbook();
@@ -13,10 +12,10 @@ export async function genererNotesExcel(etudiants: Utilisateur[], nomReferent: (
   for (const annee of ANNEES) {
     const promo = etudiants.filter((e) => e.annee_but === annee);
     const feuille = classeur.addWorksheet(`BUT${annee}`);
-    // Les compétences travaillées (et leurs libellés) dépendent du parcours de chaque étudiant ;
-    // on réserve ici les colonnes C1 à C5 pertinentes pour l'année, vides si non applicables.
-    const codes = CODES_COMPETENCES.filter((code) =>
-      Object.keys(PARCOURS_CONFIGURES).some((p) => competencesDeLAnnee(annee, p).some((c) => c.code === code)),
+    // Les compétences travaillées (et leurs libellés) dépendent du référentiel et du parcours de
+    // chaque étudiant ; une colonne par code rencontré dans la promotion, vide si non applicable.
+    const codes = [...new Set(promo.flatMap((e) => competencesDeLAnnee(referentielDe(e), annee, e.parcours).map((c) => c.code)))].sort((a, b) =>
+      a.localeCompare(b, "fr", { numeric: true }),
     );
 
     const colonnes = [
@@ -42,11 +41,12 @@ export async function genererNotesExcel(etudiants: Utilisateur[], nomReferent: (
     for (const etu of promo) {
       const evaluations = await getEvaluations(etu.id);
       const rdv = await getRendezVous(etu.id);
-      const competences = competencesDeLAnnee(annee, etu.parcours);
+      const ref = referentielDe(etu);
+      const competences = competencesDeLAnnee(ref, annee, etu.parcours);
       const rdv1 = rdv.find((r) => r.annee === annee && r.numero === 1);
       const rdv2 = rdv.find((r) => r.annee === annee && r.numero === 2);
 
-      const ligne: (string | number)[] = [etu.nom, etu.prenom, infosParcours(etu.parcours).code, etu.groupe ?? "", nomReferent(etu.referent_id)];
+      const ligne: (string | number)[] = [etu.nom, etu.prenom, infosParcours(ref, etu.parcours).code, etu.groupe ?? "", nomReferent(etu.referent_id)];
       for (const code of codes) {
         const c = competences.find((cc) => cc.code === code);
         const ev = c ? evaluations.find((e) => e.annee === annee && e.competence === code) : undefined;

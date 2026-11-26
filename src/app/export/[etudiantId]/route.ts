@@ -10,8 +10,10 @@ export async function GET(requete: Request, ctx: RouteContext<"/export/[etudiant
   if (!etudiant || etudiant.role !== "etudiant") return new Response("Introuvable", { status: 404 });
   const u = await utilisateurCourant();
   if (!(await peutConsulter(u, etudiantId))) return new Response("Accès refusé", { status: 403 });
+  // Le PDF contient les notes : réservé à l'étudiant·e et aux enseignant·e·s (pas au pair évaluateur).
+  if (u!.id !== etudiantId && !estEnseignant(u)) return new Response("Accès refusé", { status: 403 });
 
-  const pdf = await genererPortfolioPdf(etudiant, estEnseignant(u));
+  const pdf = await genererPortfolioPdf(etudiant, u!.id !== etudiantId);
   const nomFichier = `portfolio-${etudiant.nom}-${etudiant.prenom}`
     .toLowerCase()
     .normalize("NFD")

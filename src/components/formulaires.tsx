@@ -7,6 +7,7 @@ import {
   deposerTrace,
   enregistrerRendezVousAction,
   evaluer,
+  evaluerPairAction,
   lireCommentaires,
   lireNotifications,
   marquerPortfolioConsulte,
@@ -18,7 +19,99 @@ import {
   supprimerTraceAction,
   type EtatFormulaire,
 } from "@/app/actions";
-import { NIVEAUX_EVALUATION, NOTE_MAX } from "@/lib/referentiel";
+import { NIVEAUX_EVALUATION, NOTE_MAX, noteProposeeGrille, totalPointsGrille, type CritereGrille } from "@/lib/referentiel";
+
+type AC = { code: string; libelle: string };
+const aujourdHui = () => new Date().toISOString().slice(0, 10);
+
+// Apprentissages critiques couverts par la trace (au moins un) et date de réalisation : obligatoires.
+function ChampsAcEtDate({ acs, coches = [], date = "" }: { acs: AC[]; coches?: string[]; date?: string }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+      <fieldset className="rounded-md border border-line bg-surface p-3">
+        <legend className="px-1 text-sm font-medium">Apprentissages critiques couverts *</legend>
+        {acs.length === 0 ? (
+          <p className="text-xs text-muted">Aucun apprentissage critique défini pour cette compétence.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {acs.map((ac) => (
+              <label key={ac.code} className="flex items-start gap-2 text-sm">
+                <input type="checkbox" name="acs" value={ac.code} defaultChecked={coches.includes(ac.code)} className="mt-0.5 accent-[var(--primary)]" />
+                <span>
+                  <span className="mr-1.5 font-mono text-xs font-semibold text-primary">{ac.code}</span>
+                  {ac.libelle}
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
+      <label className="block">
+        <span className="mb-1 block text-sm font-medium">Date de réalisation *</span>
+        <input type="date" name="date_realisation" required max={aujourdHui()} defaultValue={date} className={`${champ} w-auto`} />
+      </label>
+    </div>
+  );
+}
+
+// Grille d'évaluation de la compétence : points par critère, total et note proposée sur 20.
+// « onNote » reporte la note proposée dans le champ de note (enseignant·e).
+function ChampsGrille({ grille, points, onNote }: { grille: CritereGrille[]; points: (number | null)[]; onNote?: (note: number) => void }) {
+  const [saisies, setSaisies] = useState(points.map((p) => (p === null ? "" : String(p).replace(".", ","))));
+  if (!grille.length) return null;
+  const valeurs = saisies.map((s, i) => {
+    const n = Number(s.replace(",", "."));
+    return s.trim() && Number.isFinite(n) ? Math.min(Math.max(n, 0), grille[i].points) : null;
+  });
+  const total = totalPointsGrille(grille);
+  const somme = valeurs.reduce<number>((s, v) => s + (v ?? 0), 0);
+  const proposee = noteProposeeGrille(valeurs, grille);
+  return (
+    <fieldset className="rounded-md border border-line p-3">
+      <legend className="px-1 text-sm font-medium">Grille d&apos;évaluation</legend>
+      <div className="space-y-1.5">
+        {grille.map((c, i) => (
+          <label key={i} className="flex items-center justify-between gap-2 text-sm">
+            <span className="leading-tight">{c.libelle}</span>
+            <span className="flex shrink-0 items-center gap-1">
+              <input
+                name={`grille_${i}`}
+                inputMode="decimal"
+                value={saisies[i]}
+                onChange={(e) => setSaisies((s) => s.map((v, j) => (j === i ? e.target.value : v)))}
+                aria-label={`Points pour « ${c.libelle} »`}
+                className="w-14 rounded-md border border-line bg-surface px-2 py-1 text-right text-sm"
+              />
+              <span className="w-10 text-xs text-muted">/ {String(c.points).replace(".", ",")}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-sm">
+        <span>
+          Total : <strong className="tabular-nums">{String(somme).replace(".", ",")}</strong> / {String(total).replace(".", ",")}
+          {proposee !== null && (
+            <span className="text-muted">
+              {" "}
+              → <strong className="text-foreground">{String(proposee).replace(".", ",")}</strong> / {NOTE_MAX}
+            </span>
+          )}
+        </span>
+        {onNote && (
+          <button
+            type="button"
+            disabled={proposee === null}
+            onClick={() => proposee !== null && onNote(proposee)}
+            className="rounded-md border border-line px-2 py-1 text-xs hover:bg-background disabled:opacity-50"
+            title={proposee === null ? "Renseignez tous les critères" : "Reporter cette note dans le champ « Note »"}
+          >
+            Reporter dans la note
+          </button>
+        )}
+      </div>
+    </fieldset>
+  );
+}
 
 function Retour({ etat }: { etat: EtatFormulaire }) {
   if (!etat) return null;
@@ -154,7 +247,7 @@ export function FormArgumentaire(props: Cellule & { texte: string; publie: boole
 
 // ---------- Traces ----------
 
-export function FormNouvelleTrace(props: Cellule) {
+export function FormNouvelleTrace({ acs, ...props }: Cellule & { acs: AC[] }) {
   const [ouvert, setOuvert] = useState(false);
   const [etat, action, enCours] = useActionConservee(async (precedent: EtatFormulaire, donnees: FormData) => {
     const resultat = await deposerTrace(precedent, donnees);
@@ -185,9 +278,10 @@ export function FormNouvelleTrace(props: Cellule) {
           <input name="fichier" type="file" accept="application/pdf,.pdf" required className="block w-full text-sm file:mr-3 file:rounded file:border-0 file:bg-primary file:px-3 file:py-1.5 file:text-white" />
         </label>
       </div>
+      <ChampsAcEtDate acs={acs} />
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Contexte (facultatif)</span>
-        <input name="description" className={champ} placeholder="SAÉ, stage, projet associatif… et date de réalisation" />
+        <input name="description" className={champ} placeholder="SAÉ, stage, projet associatif…" />
       </label>
       <div className="flex items-center gap-3">
         <button className={bouton} disabled={enCours}>
@@ -202,7 +296,7 @@ export function FormNouvelleTrace(props: Cellule) {
   );
 }
 
-export function EditionTrace(props: { traceId: string; titre: string; description: string }) {
+export function EditionTrace(props: { traceId: string; titre: string; description: string; acs: AC[]; coches: string[]; dateRealisation: string }) {
   const [ouvert, setOuvert] = useState(false);
   const [etat, action, enCours] = useActionConservee(async (precedent: EtatFormulaire, donnees: FormData) => {
     const resultat = await modifierTraceAction(precedent, donnees);
@@ -233,6 +327,7 @@ export function EditionTrace(props: { traceId: string; titre: string; descriptio
           <input type="hidden" name="trace" value={props.traceId} />
           <input name="titre" defaultValue={props.titre} className={champ} required />
           <input name="description" defaultValue={props.description} className={champ} placeholder="Contexte" />
+          <ChampsAcEtDate acs={props.acs} coches={props.coches} date={props.dateRealisation} />
           <label className="block text-xs text-muted">
             Remplacer le fichier (facultatif)
             <input name="fichier" type="file" accept="application/pdf,.pdf" className="mt-1 block w-full text-sm" />
@@ -254,9 +349,12 @@ export function EditionTrace(props: { traceId: string; titre: string; descriptio
 
 // ---------- Évaluation (enseignant) ----------
 
-export function FormEvaluation(props: Cellule & { niveau: string; note: number | null; commentaire: string }) {
+export function FormEvaluation(
+  props: Cellule & { niveau: string; note: number | null; commentaire: string; grille: CritereGrille[]; points: (number | null)[] },
+) {
   const [etat, action, enCours] = useActionConservee(evaluer, null);
   const [niveau, setNiveau] = useState(props.niveau);
+  const [note, setNote] = useState(props.note !== null ? String(props.note).replace(".", ",") : "");
   const evalue = niveau !== "non_evalue";
   return (
     <form onSubmit={action} className="space-y-3">
@@ -277,6 +375,7 @@ export function FormEvaluation(props: Cellule & { niveau: string; note: number |
           </label>
         ))}
       </fieldset>
+      <ChampsGrille grille={props.grille} points={props.points} onNote={(n) => setNote(String(n).replace(".", ","))} />
       <label className="block">
         <span className="mb-1 block text-sm font-medium">
           Note sur {NOTE_MAX} {evalue && <span className="text-red-700">*</span>}
@@ -289,7 +388,8 @@ export function FormEvaluation(props: Cellule & { niveau: string; note: number |
             pattern="\d{1,2}([.,]\d{1,2})?"
             required={evalue}
             disabled={!evalue}
-            defaultValue={props.note !== null ? String(props.note).replace(".", ",") : ""}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
             placeholder={evalue ? "ex. 13,5" : "—"}
             title={`Nombre entre 0 et ${NOTE_MAX}, virgule acceptée`}
             className={`${champ} w-24`}
@@ -311,6 +411,43 @@ export function FormEvaluation(props: Cellule & { niveau: string; note: number |
         </button>
       </div>
       <Retour etat={etat} />
+    </form>
+  );
+}
+
+// Évaluation par un pair (étudiant·e évaluateur·rice) : niveau, commentaire, grille éventuelle, sans note.
+export function FormEvaluationPair(props: Cellule & { niveau: string; commentaire: string; grille: CritereGrille[]; points: (number | null)[] }) {
+  const [etat, action, enCours] = useActionConservee(evaluerPairAction, null);
+  return (
+    <form onSubmit={action} className="space-y-3">
+      <ChampsCellule {...props} />
+      <fieldset className="space-y-1.5">
+        <legend className="mb-1 text-sm font-medium">Niveau atteint selon vous</legend>
+        {NIVEAUX_EVALUATION.filter((n) => n.code !== "non_evalue").map((n) => (
+          <label key={n.code} className="flex items-center gap-2 text-sm">
+            <input type="radio" name="niveau" value={n.code} required defaultChecked={props.niveau === n.code} className="accent-[var(--primary)]" />
+            {n.libelle}
+          </label>
+        ))}
+      </fieldset>
+      <ChampsGrille grille={props.grille} points={props.points} />
+      <label className="block">
+        <span className="mb-1 block text-sm font-medium">Commentaire *</span>
+        <textarea
+          name="commentaire"
+          rows={5}
+          required
+          defaultValue={props.commentaire}
+          className={champ}
+          placeholder="Ce qui est réussi, ce qui pourrait être plus clair, une piste pour progresser…"
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={bouton} disabled={enCours}>
+          {enCours ? "Enregistrement…" : "Enregistrer mon évaluation"}
+        </button>
+        <Retour etat={etat} />
+      </div>
     </form>
   );
 }

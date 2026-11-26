@@ -47,14 +47,21 @@ import {
   publierEvaluations,
   publierPresentation,
   supprimerTrace,
+  referentielDe,
+  referentielExiste,
+  tousLesCodesParcours,
+  enregistrerEvaluationPair,
 } from "@/lib/db";
-import { analyserImport, appliquerImport, lireFichier, PARCOURS_GEA, type LigneApercu } from "@/lib/import-etudiants";
+import { analyserImport, appliquerImport, lireFichier, type LigneApercu } from "@/lib/import-etudiants";
 import { consommerJetonInscription, emailDuJetonInscription, envoyerLienConnexion } from "@/lib/lien-connexion";
 import { appliquerImportZip } from "@/lib/transfert";
 import { adresseClient, compterTentative, tentativesEpuisees } from "@/lib/limite";
-import { estAdmin, estEnseignant, fermerSession, ouvrirSession, peutModifier, suitEtudiant, utilisateurCourant } from "@/lib/session";
+import { estAdmin, estEnseignant, estEvaluateurPair, fermerSession, ouvrirSession, peutModifier, suitEtudiant, utilisateurCourant } from "@/lib/session";
 import {
+  acDeLAnnee,
   competenceParCode,
+  type AnneeBUT,
+  type Competence,
   estAnneeBUT,
   formatNote,
   libelleEvaluation,
@@ -171,14 +178,28 @@ async function contexteDepot(formData: FormData) {
   const u = await utilisateurCourant();
   const etudiantId = texte(formData, "etudiant");
   const annee = Number(formData.get("annee"));
-  const competence = texte(formData, "competence");
-  if (!estAnneeBUT(annee) || !competenceParCode(competence, (await getUtilisateur(etudiantId))?.parcours)?.niveaux[annee]) {
+  const code = texte(formData, "competence");
+  const etudiant = await getUtilisateur(etudiantId);
+  const competence = etudiant ? competenceParCode(referentielDe(etudiant), code, etudiant.parcours) : undefined;
+  if (!estAnneeBUT(annee) || !competence?.niveaux[annee]) {
     return { erreur: "Compétence ou année inconnue." } as const;
   }
   if (!peutModifier(u, etudiantId, annee)) {
     return { erreur: "Vous ne pouvez pas modifier ce portfolio." } as const;
   }
-  return { u: u!, etudiantId, annee, competence } as const;
+  return { u: u!, etudiantId, annee, competence: code, comp: competence } as const;
+}
+
+// Apprentissages critiques cochés (au moins un, parmi ceux de la compétence pour l'année) et date
+// de réalisation (obligatoire, pas dans le futur) : demandés à chaque dépôt de trace.
+function lireAcEtDate(formData: FormData, competence: Competence, annee: AnneeBUT): { acs: string; date: string } | string {
+  const permis = new Set(acDeLAnnee(competence, annee).map((a) => a.code));
+  const acs = [...new Set(formData.getAll("acs").map(String))].filter((c) => permis.has(c));
+  if (acs.length === 0) return "Cochez au moins un apprentissage critique couvert par la trace.";
+  const date = texte(formData, "date_realisation");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) return "Indiquez la date de réalisation de la trace.";
+  if (date > new Date().toISOString().slice(0, 10)) return "La date de réalisation ne peut pas être dans le futur.";
+  return { acs: JSON.stringify(acs), date };
 }
 
 // Les traces ne publient pas elles-mêmes un dépôt (seul l'argumentaire porte le bouton « publier ») :
@@ -198,7 +219,7 @@ async function lirePdf(fichier: FormDataEntryValue | null): Promise<{ nom: strin
 
 // Prévient le référent d'un dépôt ou d'une modification (notifications regroupées tant qu'elles ne sont pas lues).
 async function prevenirReferent(etudiant: Utilisateur, annee: number | null, competence: string | null, quoi: string) {
-  const c = competence ? competenceParCode(competence, etudiant.parcours) : undefined;
+  const c = competence ? competenceParCode(referentielDe(etudiant), competence, etudiant.parcours) : undefined;
   const nom = `${etudiant.prenom} ${etudiant.nom}`;
   await notifierReferent(
     etudiant,
@@ -295,6 +316,8 @@ export async function deposerTrace(_: EtatFormulaire, formData: FormData): Promi
   if (existantes.length >= MAX_TRACES_PAR_COMPETENCE) {
     return { ok: false, message: `${MAX_TRACES_PAR_COMPETENCE} traces maximum par compétence.` };
   }
+  const acDate = lireAcEtDate(formData, ctx.comp, ctx.annee);
+  if (typeof acDate === "string") return { ok: false, message: acDate };
   const pdf = await lirePdf(formData.get("fichier"));
   if (typeof pdf === "string") return { ok: false, message: pdf };
   await ajouterTrace(
@@ -306,6 +329,8 @@ export async function deposerTrace(_: EtatFormulaire, formData: FormData): Promi
       description: texte(formData, "description"),
       fichier_nom: pdf.nom,
       taille: pdf.contenu.length,
+      acs: acDate.acs,
+      date_realisation: acDate.date,
     },
     pdf.contenu,
   );
@@ -322,6 +347,10 @@ export async function modifierTraceAction(_: EtatFormulaire, formData: FormData)
   if (!trace) return { ok: false, message: "Trace introuvable." };
   const u = await utilisateurCourant();
   if (!peutModifier(u, trace.etudiant_id, trace.annee)) return { ok: false, message: "Modification non autorisée." };
+  const competence = competenceParCode(referentielDe(u), trace.competence, u!.parcours);
+  if (!competence || !estAnneeBUT(trace.annee)) return { ok: false, message: "Compétence inconnue." };
+  const acDate = lireAcEtDate(formData, competence, trace.annee);
+  if (typeof acDate === "string") return { ok: false, message: acDate };
   const titre = texte(formData, "titre") || trace.titre;
   const fichier = formData.get("fichier");
   let pdf: { nom: string; contenu: Buffer } | undefined;
@@ -330,7 +359,7 @@ export async function modifierTraceAction(_: EtatFormulaire, formData: FormData)
     if (typeof lu === "string") return { ok: false, message: lu };
     pdf = lu;
   }
-  await modifierTrace(trace.id, { titre, description: texte(formData, "description") }, pdf);
+  await modifierTrace(trace.id, { titre, description: texte(formData, "description"), acs: acDate.acs, date_realisation: acDate.date }, pdf);
   await journaliser({
     etudiant_id: trace.etudiant_id,
     acteur_id: u!.id,
@@ -375,8 +404,9 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
   const annee = Number(formData.get("annee"));
   const competence = texte(formData, "competence");
   const niveau = texte(formData, "niveau");
-  const parcours = (await getUtilisateur(etudiantId))?.parcours;
-  if (!estAnneeBUT(annee) || !competenceParCode(competence, parcours)?.niveaux[annee]) {
+  const etudiant = await getUtilisateur(etudiantId);
+  const c = etudiant ? competenceParCode(referentielDe(etudiant), competence, etudiant.parcours) : undefined;
+  if (!estAnneeBUT(annee) || !c?.niveaux[annee]) {
     return { ok: false, message: "Évaluation invalide." };
   }
   if (!NIVEAUX_EVALUATION.some((n) => n.code === niveau)) return { ok: false, message: "Niveau inconnu." };
@@ -388,11 +418,19 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
   if (niveau !== "non_evalue" && note === null) return { ok: false, message: `Saisissez la note sur ${NOTE_MAX} : elle accompagne obligatoirement le niveau.` };
   const noteRetenue = niveau === "non_evalue" ? null : note;
   const resume = `${libelleEvaluation(niveau)}${noteRetenue !== null ? ` · ${formatNote(noteRetenue)}` : ""}`;
-  await enregistrerEvaluation({ etudiant_id: etudiantId, annee, competence, niveau, note: noteRetenue, commentaire: texte(formData, "commentaire"), enseignant_id: u!.id });
+  await enregistrerEvaluation({
+    etudiant_id: etudiantId,
+    annee,
+    competence,
+    niveau,
+    note: noteRetenue,
+    commentaire: texte(formData, "commentaire"),
+    enseignant_id: u!.id,
+    grille: lirePointsSaisis(formData, c),
+  });
   await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence, type: "evaluation", detail: `${resume} (brouillon)` });
   if (publier && (await publierEvaluations({ etudiantId, annee, competence }, u!.id)).length) {
     await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence, type: "evaluation_publiee", detail: resume });
-    const c = competenceParCode(competence, parcours)!;
     await notifier({
       destinataire_id: etudiantId,
       titre: `Évaluation publiée : ${c.code} ${c.nomCourt} (BUT${annee})`,
@@ -405,6 +443,45 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
     ok: true,
     message: publier ? "Évaluation publiée : l'étudiant·e peut la consulter." : "Brouillon enregistré, non visible par l'étudiant·e.",
   };
+}
+
+// Points de la grille d'évaluation (un champ « grille_i » par critère, borné à ses points), en JSON.
+function lirePointsSaisis(formData: FormData, competence: Competence): string | null {
+  const grille = competence.grille ?? [];
+  if (!grille.length) return null;
+  const points = grille.map((critere, i) => {
+    const saisie = texte(formData, `grille_${i}`).replace(",", ".");
+    const n = Number(saisie);
+    return saisie && Number.isFinite(n) ? Math.min(Math.max(n, 0), critere.points) : null;
+  });
+  return points.some((p) => p !== null) ? JSON.stringify(points) : null;
+}
+
+// Évaluation par les pairs : l'étudiant·e évaluateur·rice donne un niveau et un commentaire (et
+// remplit la grille s'il y en a une) sur une compétence publiée du portfolio qui lui est confié.
+export async function evaluerPairAction(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
+  const u = await utilisateurCourant();
+  const etudiantId = texte(formData, "etudiant");
+  if (!(await estEvaluateurPair(u, etudiantId))) return { ok: false, message: "Ce portfolio ne vous est pas confié." };
+  const etudiant = (await getUtilisateur(etudiantId))!;
+  const annee = Number(formData.get("annee"));
+  const code = texte(formData, "competence");
+  const c = competenceParCode(referentielDe(etudiant), code, etudiant.parcours);
+  if (!estAnneeBUT(annee) || !c?.niveaux[annee]) return { ok: false, message: "Compétence ou année inconnue." };
+  if (!(await depotPublie(etudiantId, annee, code))) return { ok: false, message: "Ce dépôt n'est pas encore publié." };
+  const niveau = texte(formData, "niveau");
+  if (!NIVEAUX_EVALUATION.some((n) => n.code === niveau) || niveau === "non_evalue") return { ok: false, message: "Choisissez un niveau." };
+  const commentaire = texte(formData, "commentaire");
+  if (!commentaire) return { ok: false, message: "Ajoutez un commentaire pour expliquer votre évaluation." };
+  await enregistrerEvaluationPair({ etudiant_id: etudiantId, annee, competence: code, evaluateur_id: u!.id, niveau, commentaire, grille: lirePointsSaisis(formData, c) });
+  await notifier({
+    destinataire_id: etudiantId,
+    titre: `Évaluation par un pair : ${c.code} ${c.nomCourt} (BUT${annee})`,
+    detail: `${u!.prenom} ${u!.nom} a évalué votre dépôt : ${libelleEvaluation(niveau)}.`,
+    lien: `/portfolio/${etudiantId}?annee=${annee}&onglet=${c.code}`,
+  });
+  refresh();
+  return { ok: true, message: "Évaluation enregistrée : l'étudiant·e et son référent peuvent la lire." };
 }
 
 // Rendez-vous de suivi : note sur 20 obligatoire, date et compte rendu ; brouillon ou publication.
@@ -454,14 +531,14 @@ export async function publierAnnee(_: EtatFormulaire, formData: FormData): Promi
     ...rdvPublies.map((r) => `RDV ${r.numero} : ${formatNote(r.note)}`),
   ];
   await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type: "evaluation_publiee", detail: `${elements.join(" · ")} (BUT${annee})` });
-  const parcoursEtudiant = publiees.length ? (await getUtilisateur(etudiantId))?.parcours : undefined;
+  const etudiantPublie = publiees.length ? await getUtilisateur(etudiantId) : undefined;
   await notifier({
     destinataire_id: etudiantId,
     titre:
       n > 1
         ? `${n} notes publiées (BUT${annee})`
         : publiees.length
-          ? `Évaluation publiée : ${publiees[0].competence} ${competenceParCode(publiees[0].competence, parcoursEtudiant)?.nomCourt ?? ""} (BUT${annee})`
+          ? `Évaluation publiée : ${publiees[0].competence} ${etudiantPublie ? (competenceParCode(referentielDe(etudiantPublie), publiees[0].competence, etudiantPublie.parcours)?.nomCourt ?? "") : ""} (BUT${annee})`
           : `Rendez-vous de suivi ${rdvPublies[0].numero} : note publiée (BUT${annee})`,
     detail: `${elements.join(" · ")} · par ${u!.prenom} ${u!.nom}`,
     lien: n > 1 || !publiees.length ? `/portfolio/${etudiantId}?annee=${annee}&onglet=suivi` : `/portfolio/${etudiantId}?annee=${annee}&onglet=${publiees[0].competence}`,
@@ -501,7 +578,7 @@ export async function commenterAction(_: EtatFormulaire, formData: FormData): Pr
     lien = `/portfolio/${etudiantId}?onglet=presentation`;
   } else {
     annee = Number(formData.get("annee"));
-    const c = competenceParCode(section, etudiant.parcours);
+    const c = competenceParCode(referentielDe(etudiant), section, etudiant.parcours);
     if (!estAnneeBUT(annee) || !c?.niveaux[annee]) return { ok: false, message: "Compétence ou année inconnue." };
     if (!(await depotPublie(etudiantId, annee, section))) return { ok: false, message: "Ce dépôt n'est pas encore publié." };
     libelle = `${c.code} ${c.nomCourt} (BUT${annee})`;
@@ -613,7 +690,7 @@ export async function ajouterEtudiant(_: EtatFormulaire, formData: FormData): Pr
   const referentId = texte(formData, "referent");
   if (!nom || !prenom) return { ok: false, message: "Le nom et le prénom sont obligatoires." };
   if (!estAnneeBUT(annee)) return { ok: false, message: "Choisissez l'année de BUT." };
-  if (!(PARCOURS_GEA as readonly string[]).includes(parcours)) return { ok: false, message: "Parcours inconnu." };
+  if (!tousLesCodesParcours().includes(parcours)) return { ok: false, message: "Parcours inconnu." };
   if (email && (await emailExiste(email))) return { ok: false, message: `L'adresse ${email} est déjà utilisée.` };
   if (referentId && !estEnseignant((await getUtilisateur(referentId)) ?? null)) return { ok: false, message: "Référent inconnu." };
   await creerUtilisateur({ nom, prenom, email, role: "etudiant", annee_but: annee, groupe: texte(formData, "groupe"), parcours, referent_id: referentId || null });
@@ -698,14 +775,35 @@ export async function modifierCompteAction(_: EtatFormulaire, formData: FormData
     const annee = Number(formData.get("annee"));
     const parcours = texte(formData, "parcours");
     const referentId = texte(formData, "referent") || null;
+    const referentiel = texte(formData, "referentiel");
+    const estEvaluateur = formData.get("evaluateur") === "1";
+    const evaluateurId = texte(formData, "evaluateur_id") || null;
     if (!estAnneeBUT(annee)) return { ok: false, message: "Année invalide." };
-    if (!(PARCOURS_GEA as readonly string[]).includes(parcours)) return { ok: false, message: "Parcours inconnu." };
+    if (!tousLesCodesParcours().includes(parcours)) return { ok: false, message: "Parcours inconnu." };
+    if (referentiel && !referentielExiste(referentiel)) return { ok: false, message: "Référentiel inconnu." };
     const referent = referentId ? await getUtilisateur(referentId) : null;
     if (referentId && !estEnseignant(referent ?? null)) return { ok: false, message: "Référent inconnu." };
-    await modifierCompte(compte.id, { nom, prenom, email, role: "etudiant", annee_but: annee, groupe: texte(formData, "groupe") || null, parcours, referent_id: referentId });
+    const evaluateur = evaluateurId ? await getUtilisateur(evaluateurId) : null;
+    if (evaluateurId && (!evaluateur?.evaluateur || evaluateur.id === compte.id)) return { ok: false, message: "Étudiant·e évaluateur·rice inconnu·e." };
+    await modifierCompte(compte.id, {
+      nom,
+      prenom,
+      email,
+      role: "etudiant",
+      annee_but: annee,
+      groupe: texte(formData, "groupe") || null,
+      parcours,
+      referent_id: referentId,
+      referentiel: referentiel || null,
+      evaluateur: estEvaluateur,
+      evaluateur_id: evaluateurId,
+    });
     const changements = [
       compte.annee_but !== annee && `BUT${compte.annee_but} → BUT${annee}`,
       compte.parcours !== parcours && `parcours → ${parcours}`,
+      referentiel && compte.referentiel !== referentiel && `référentiel → ${referentielDe(referentiel).libelle}`,
+      !!compte.evaluateur !== estEvaluateur && (estEvaluateur ? "devient étudiant·e évaluateur·rice" : "n'est plus évaluateur·rice"),
+      compte.evaluateur_id !== evaluateurId && `évaluateur·rice pair → ${evaluateur ? `${evaluateur.prenom} ${evaluateur.nom}` : "aucun"}`,
       compte.referent_id !== referentId && `référent → ${referentId ? `${referent!.prenom} ${referent!.nom}` : "aucun"}`,
     ].filter(Boolean);
     if (changements.length) {
@@ -787,8 +885,14 @@ export async function passageGroupe(_: EtatPassage, formData: FormData): Promise
   else if (["1", "2", "3"].includes(annee)) c.annee = Number(annee) as 1 | 2 | 3;
   const parcours = texte(formData, "parcours");
   if (parcours) {
-    if (!(PARCOURS_GEA as readonly string[]).includes(parcours)) return { ok: false, message: "Parcours inconnu." };
+    if (!tousLesCodesParcours().includes(parcours)) return { ok: false, message: "Parcours inconnu." };
     c.parcours = parcours;
+  }
+  const evaluateur = texte(formData, "evaluateur");
+  if (evaluateur === "__aucun") c.evaluateur = null;
+  else if (evaluateur) {
+    if (!(await getUtilisateur(evaluateur))?.evaluateur) return { ok: false, message: "Étudiant·e évaluateur·rice inconnu·e." };
+    c.evaluateur = evaluateur;
   }
   const referent = texte(formData, "referent");
   if (referent === "__aucun") c.referent = null;
@@ -801,12 +905,14 @@ export async function passageGroupe(_: EtatPassage, formData: FormData): Promise
 
   const r = await appliquerChangementsGroupes(ids, c);
   const nomReferentChoisi = c.referent ? await getUtilisateur(c.referent) : null;
+  const evaluateurChoisi = c.evaluateur ? await getUtilisateur(c.evaluateur) : null;
   for (const d of r.details) {
     const morceaux = [
       d.avant !== d.apres && `BUT${d.avant} → BUT${d.apres}`,
       c.parcours && `parcours ${c.parcours}`,
       c.referent !== undefined && `référent ${c.referent ? `${nomReferentChoisi!.prenom} ${nomReferentChoisi!.nom}` : "retiré"}`,
       c.groupe !== undefined && `groupe ${c.groupe ?? "retiré"}`,
+      c.evaluateur !== undefined && `évaluateur·rice pair ${evaluateurChoisi ? `${evaluateurChoisi.prenom} ${evaluateurChoisi.nom}` : "retiré"}`,
     ].filter(Boolean);
     if (morceaux.length) {
       await journaliser({ etudiant_id: d.id, acteur_id: admin.id, annee: null, competence: null, type: d.avant !== d.apres ? "passage_annee" : "compte_modifie", detail: morceaux.join(" · ") });

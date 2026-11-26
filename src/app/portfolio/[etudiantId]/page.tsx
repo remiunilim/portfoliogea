@@ -16,10 +16,12 @@ import {
   getPresentation,
   getTraces,
   getUtilisateur,
+  getEvaluationsPairs,
+  referentielDe,
 } from "@/lib/db";
-import { estEnseignant, peutConsulter, peutModifier, utilisateurCourant } from "@/lib/session";
+import { estEnseignant, estEvaluateurPair, peutConsulter, peutModifier, suitEtudiant, utilisateurCourant } from "@/lib/session";
 import { ANNEES, competencesDeLAnnee, estAnneeBUT, infosParcours, parcoursEstConfigure, type AnneeBUT } from "@/lib/referentiel";
-import { cleDepot, COULEURS_COMPETENCE, depotsPublieSet, journalVisible } from "@/lib/affichage";
+import { cleDepot, couleurCompetence, depotsPublieSet, journalVisible } from "@/lib/affichage";
 
 export default async function PagePortfolio(props: PageProps<"/portfolio/[etudiantId]">) {
   const { etudiantId } = await props.params;
@@ -34,12 +36,21 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
   const anneeMax = (etudiant.annee_but ?? 1) as AnneeBUT;
   const anneeDemandee = Number(recherche.annee);
   const annee: AnneeBUT = estAnneeBUT(anneeDemandee) && anneeDemandee <= anneeMax ? anneeDemandee : anneeMax;
-  const onglet = typeof recherche.onglet === "string" ? recherche.onglet : "presentation";
-  const competences = competencesDeLAnnee(annee, etudiant.parcours);
-  const parcours = infosParcours(etudiant.parcours);
-  const competenceActive = competences.find((c) => c.code === onglet);
+  const ongletDemande = typeof recherche.onglet === "string" ? recherche.onglet : "presentation";
+  const ref = referentielDe(etudiant);
+  const competences = competencesDeLAnnee(ref, annee, etudiant.parcours);
+  const parcours = infosParcours(ref, etudiant.parcours);
 
   const enseignant = estEnseignant(u);
+  const droits = {
+    externe: u.id !== etudiantId,
+    enseignant,
+    evaluer: await suitEtudiant(u, etudiantId),
+    pair: await estEvaluateurPair(u, etudiantId),
+  };
+  // Le pair évaluateur n'a pas accès aux notes ni aux rendez-vous de suivi.
+  const onglet = droits.pair && ongletDemande === "suivi" ? "presentation" : ongletDemande;
+  const competenceActive = competences.find((c) => c.code === onglet);
   const derniereVisite = enseignant ? await getDerniereConsultation(u.id, etudiantId) : null;
   const presentation = await getPresentation(etudiantId);
   const depots = await getDepots(etudiantId);
@@ -58,36 +69,52 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
       : [],
     modifsEtudiant: await getDernieresModifsEtudiant(etudiantId),
     derniereVisite,
+    ref,
+    evaluationsPairs: await getEvaluationsPairs(etudiantId),
+    droits,
   };
 
   // Tant que le dépôt n'est pas publié par l'étudiant·e, le référent ne doit rien en voir : les
   // indicateurs (pastille d'onglet, badge « Nouveau ») reflètent l'état publié, pas le brouillon réel.
   const etatCellule = (a: number, code: string) => {
-    if (enseignant && !depotsPublies.has(cleDepot(a, code))) return "vide";
+    if (droits.externe && !depotsPublies.has(cleDepot(a, code))) return "vide";
     const arg = donnees.argumentaires.find((x) => x.annee === a && x.competence === code)?.texte.trim();
     const nb = donnees.traces.filter((t) => t.annee === a && t.competence === code).length;
     return arg && nb ? "complet" : arg || nb ? "partiel" : "vide";
   };
   const estNouveau = (a: number, code: string) => {
-    if (!enseignant || !depotsPublies.has(cleDepot(a, code))) return false;
+    if (!droits.evaluer || !depotsPublies.has(cleDepot(a, code))) return false;
     const modif = donnees.modifsEtudiant.get(`${a}-${code}`);
     return !!modif && (!derniereVisite || modif > derniereVisite);
   };
   // Sections où l'étudiant·e a un commentaire non lu : une bulle rouge sur l'onglet correspondant.
   const commentaireNonLu = (a: number, section: string) =>
-    !enseignant && donnees.commentaires.some((c) => c.annee === a && c.section === section && !c.lu_le);
+    !droits.externe && donnees.commentaires.some((c) => c.annee === a && c.section === section && !c.lu_le);
   const lien = (params: { annee?: number; onglet?: string }) =>
     `/portfolio/${etudiantId}?annee=${params.annee ?? annee}&onglet=${params.onglet ?? onglet}`;
 
   return (
     <>
       <EnTete utilisateur={u} />
-      {enseignant && <MarqueurConsultation etudiantId={etudiantId} />}
+      {droits.evaluer && <MarqueurConsultation etudiantId={etudiantId} />}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
         {enseignant && (
-          <Link href={`/enseignant?promo=${anneeMax}`} className="no-print mb-3 inline-block text-sm text-primary hover:underline">
+          <Link
+            href={`/enseignant?promo=${anneeMax}${droits.evaluer ? "" : "&tous=1"}`}
+            className="no-print mb-3 inline-block text-sm text-primary hover:underline"
+          >
             ← Tableau de la promotion BUT{anneeMax}
           </Link>
+        )}
+        {droits.pair && (
+          <Link href="/evaluation-pairs" className="no-print mb-3 inline-block text-sm text-primary hover:underline">
+            ← Portfolios à évaluer
+          </Link>
+        )}
+        {enseignant && !droits.evaluer && (
+          <p className="no-print mb-3 rounded-lg border border-line bg-surface px-4 py-2 text-sm text-muted">
+            Consultation : vous n&apos;êtes pas le ou la référent·e de cet·te étudiant·e. Vous voyez ce qu&apos;il ou elle a publié, sans pouvoir évaluer.
+          </p>
         )}
 
         <div className="no-print mb-5 flex flex-wrap items-end justify-between gap-4">
@@ -98,11 +125,12 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
             <p className="text-sm text-muted">
               {[
                 `BUT${anneeMax} GEA`,
-                parcoursEstConfigure(etudiant.parcours)
+                parcoursEstConfigure(ref, etudiant.parcours)
                   ? `parcours ${parcours.code} (${parcours.intitule})`
                   : `parcours ${etudiant.parcours} (référentiel non configuré : ${parcours.code} affiché)`,
                 etudiant.groupe,
                 `référent·e : ${referent ? `${referent.prenom} ${referent.nom}` : "non affecté"}`,
+                droits.pair ? null : ref.libelle,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -146,7 +174,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
             const etat = etatCellule(annee, c.code);
             return (
               <Onglet key={c.code} href={lien({ onglet: c.code })} actif={onglet === c.code}>
-                <span className={`h-2 w-2 rounded-full ${COULEURS_COMPETENCE[c.code].pastille}`} />
+                <span className={`h-2 w-2 rounded-full ${couleurCompetence(c.code).pastille}`} />
                 {c.code} · {c.nomCourt}
                 <span
                   title={etat === "complet" ? "Argumentaire et trace déposés" : etat === "partiel" ? "Dépôt incomplet" : "Rien déposé"}
@@ -161,9 +189,11 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
               </Onglet>
             );
           })}
-          <Onglet href={lien({ onglet: "suivi" })} actif={onglet === "suivi"}>
-            Suivi et notes
-          </Onglet>
+          {!droits.pair && (
+            <Onglet href={lien({ onglet: "suivi" })} actif={onglet === "suivi"}>
+              Suivi et notes
+            </Onglet>
+          )}
           <Onglet href={lien({ onglet: "complet" })} actif={onglet === "complet"}>
             Portfolio complet
           </Onglet>
@@ -178,9 +208,9 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
             competence={competenceActive}
           />
         ) : onglet === "complet" ? (
-          <VueComplete donnees={donnees} utilisateur={u} anneeMax={anneeMax} />
+          <VueComplete donnees={donnees} anneeMax={anneeMax} />
         ) : onglet === "suivi" ? (
-          <VueSuivi donnees={donnees} utilisateur={u} annee={annee} />
+          <VueSuivi donnees={donnees} annee={annee} />
         ) : (
           <VuePresentation donnees={donnees} utilisateur={u} />
         )}

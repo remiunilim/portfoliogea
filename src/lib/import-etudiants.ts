@@ -2,6 +2,9 @@ import ExcelJS from "exceljs";
 import { PARCOURS_PAR_DEFAUT, parcoursEstConfigure } from "./referentiel";
 import {
   cg2pEstActif,
+  pnParAnnee,
+  referentielDe,
+  tousLesCodesParcours,
   creerUtilisateur,
   emailExiste,
   listerEnseignants,
@@ -17,7 +20,7 @@ import {
 // Les adresses servent à la connexion (lien envoyé par mail) et aux notifications ; celle de l'enseignant identifie aussi le référent.
 // L'import se fait en deux temps : un aperçu ligne par ligne, puis l'application.
 
-export const PARCOURS_GEA = ["GEMA", "GC2F", "GPRH", "CG2P"] as const;
+// Parcours reconnus : ceux des référentiels (voir tousLesCodesParcours dans db.ts).
 export const COLONNES_MODELE = [
   "Nom",
   "Prénom",
@@ -188,6 +191,8 @@ export async function analyserImport(lignes: LigneBrute[], creerEnseignants: boo
   // Les comptes désactivés sont reconnus aussi : un étudiant qui revient est réactivé, pas recréé.
   const etudiants = await listerEtudiants({ inclureDesactives: true });
   const cg2pActif = await cg2pEstActif();
+  const pn = await pnParAnnee();
+  const codesParcours = tousLesCodesParcours();
   const vus = new Map<string, number>();
   const emailsVus = new Map<string, number>();
   const aCreer = new Map<string, { prenom: string; nom: string; email: string }>();
@@ -208,11 +213,11 @@ export async function analyserImport(lignes: LigneBrute[], creerEnseignants: boo
 
     const parcours = (l.parcours ?? "").toUpperCase().replace(/\s+/g, "") || "GEMA";
     if (!l.parcours) avertissements.push("Parcours absent : GEMA retenu.");
-    else if (!(PARCOURS_GEA as readonly string[]).includes(parcours)) erreurs.push(`Parcours « ${l.parcours} » inconnu (${PARCOURS_GEA.join(", ")}).`);
+    else if (!codesParcours.includes(parcours)) erreurs.push(`Parcours « ${l.parcours} » inconnu (${codesParcours.join(", ")}).`);
     else if (parcours === "CG2P" && !cg2pActif) {
       avertissements.push("Parcours CG2P pas encore activé par l'administrateur (page Étudiants et affectations) : importé quand même.");
-    } else if (!parcoursEstConfigure(parcours)) {
-      avertissements.push(`Référentiel ${parcours} pas encore configuré : les onglets ${PARCOURS_PAR_DEFAUT} seront affichés en attendant.`);
+    } else if (annee && !parcoursEstConfigure(referentielDe(pn[annee as 1 | 2 | 3]), parcours)) {
+      avertissements.push(`Parcours ${parcours} absent du référentiel ${pn[annee as 1 | 2 | 3]} : les onglets ${PARCOURS_PAR_DEFAUT} seront affichés en attendant.`);
     }
 
     const cle = cleNom(prenom, nom);
@@ -389,7 +394,7 @@ export async function genererModele(): Promise<Buffer> {
     ["Nom, Prénom", "Obligatoires. Un étudiant déjà présent (même email, ou même prénom et nom) est mis à jour."],
     ["Email étudiant", "Adresse universitaire de l'étudiant : sert à la connexion (lien envoyé par mail) et aux notifications."],
     ["Année", "1, 2, 3 ou BUT1, BUT2, BUT3 (obligatoire)."],
-    ["Parcours", `${PARCOURS_GEA.join(", ")}. Vide = GEMA.`],
+    ["Parcours", `${tousLesCodesParcours().join(", ")}. Vide = GEMA.`],
     ["Enseignant référent", "« Prénom Nom » ou « NOM Prénom ». Vide (avec Email enseignant vide) = affectation inchangée."],
     ["Email enseignant", "Adresse du référent : l'identifie sans ambiguïté, sert à sa connexion et à ses notifications. Complète l'adresse d'un enseignant qui n'en avait pas."],
     ["Groupe", "Facultatif (TD1, TP2…)."],

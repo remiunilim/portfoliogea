@@ -1,7 +1,9 @@
 import {
+  acsDeTrace,
   ANNEE_PRESENTATION,
   brouillonNonPublie,
   rendezVousNonPublie,
+  type EvaluationPair,
   type Argumentaire,
   type Commentaire,
   type EntreeJournal,
@@ -10,9 +12,9 @@ import {
   type Trace,
   type Utilisateur,
 } from "@/lib/db";
-import { estAdmin, estEnseignant, peutModifier, suitEtudiant } from "@/lib/session";
+import { estAdmin, peutModifier } from "@/lib/session";
 import {
-  codeAC,
+  acDeLAnnee,
   competencesDeLAnnee,
   formatNote,
   GUIDE_ARGUMENTAIRE,
@@ -20,15 +22,20 @@ import {
   libelleEvaluation,
   MAX_TRACES_PAR_COMPETENCE,
   noteFinale,
+  NOTE_MAX,
   POIDS_COMPETENCE,
   pourcentage,
   RENDEZ_VOUS,
+  lirePointsGrille,
+  noteProposeeGrille,
+  totalPointsGrille,
   type AnneeBUT,
   type Competence,
+  type Referentiel,
 } from "@/lib/referentiel";
 import {
   cleDepot,
-  COULEURS_COMPETENCE,
+  couleurCompetence,
   COULEURS_EVALUATION,
   dateCourte,
   dateRelative,
@@ -43,6 +50,7 @@ import {
   FormArgumentaire,
   FormCommentaire,
   FormEvaluation,
+  FormEvaluationPair,
   FormNouvelleTrace,
   FormPresentation,
   FormPublierAnnee,
@@ -62,6 +70,22 @@ export type DonneesPortfolio = {
   journal: (EntreeJournal & { acteur_nom: string; acteur_role: string })[];
   modifsEtudiant: Map<string, string>;
   derniereVisite: string | null;
+  // Version du référentiel suivie par l'étudiant·e.
+  ref: Referentiel;
+  evaluationsPairs: (EvaluationPair & { evaluateur_nom: string })[];
+  // Ce que la personne connectée peut voir et faire sur ce portfolio.
+  droits: DroitsPortfolio;
+};
+
+export type DroitsPortfolio = {
+  // Quelqu'un d'autre que l'étudiant·e : ne voit que ce qui est publié.
+  externe: boolean;
+  // Enseignant·e (ou administrateur), référent·e ou non : lecture, journal, historique.
+  enseignant: boolean;
+  // Référent·e ou administrateur : évalue, note, commente, tient les rendez-vous.
+  evaluer: boolean;
+  // Étudiant·e évaluateur·rice à qui ce portfolio est confié : évaluation par les pairs, sans les notes.
+  pair: boolean;
 };
 
 function Carte({ titre, children, className = "" }: { titre?: React.ReactNode; children: React.ReactNode; className?: string }) {
@@ -166,8 +190,10 @@ function ZoneCommentaires({
   publie: boolean;
 }) {
   const commentaires = commentairesDe(donnees, annee, section);
-  const enseignant = estEnseignant(utilisateur);
-  const peutCommenter = enseignant && publie;
+  const { externe: enseignant, evaluer, pair } = donnees.droits;
+  // Les commentaires de l'enseignant·e s'adressent à l'étudiant·e : pas au pair évaluateur.
+  if (pair) return null;
+  const peutCommenter = evaluer && publie;
   if (commentaires.length === 0 && !peutCommenter) return null;
   const nonLus = !enseignant && commentaires.some((c) => !c.lu_le);
   return (
@@ -215,7 +241,7 @@ function ZoneCommentaires({
 export function VuePresentation({ donnees, utilisateur }: { donnees: DonneesPortfolio; utilisateur: Utilisateur }) {
   const { etudiant, presentation } = donnees;
   const modifiable = peutModifier(utilisateur, etudiant.id);
-  const enseignant = estEnseignant(utilisateur);
+  const enseignant = donnees.droits.externe;
   const publiee = !!presentation?.publie_le;
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
@@ -279,9 +305,11 @@ export function VueCompetence({
 }) {
   const { etudiant } = donnees;
   const niveau = competence.niveaux[annee]!;
-  const couleur = COULEURS_COMPETENCE[competence.code];
+  const couleur = couleurCompetence(competence.code);
   const modifiable = peutModifier(utilisateur, etudiant.id, annee);
-  const enseignant = estEnseignant(utilisateur);
+  const { externe: enseignant, evaluer, pair } = donnees.droits;
+  const acs = acDeLAnnee(competence, annee);
+  const pairEval = donnees.evaluationsPairs.find((e) => e.annee === annee && e.competence === competence.code);
   const cellule = { etudiantId: etudiant.id, annee, competence: competence.code };
   const publie = depotsPublieSet(donnees.depots).has(cleDepot(annee, competence.code));
   const visibleParReferent = modifiable || publie;
@@ -297,7 +325,7 @@ export function VueCompetence({
       <div className="space-y-6">
         <div className={`rounded-xl border ${couleur.bord} ${couleur.fond} p-5`}>
           <div className={`text-xs font-semibold uppercase tracking-wide ${couleur.texte}`}>
-            {competence.code} · {competence.troncCommun ? "Tronc commun" : `Parcours ${infosParcours(etudiant.parcours).code}`} · BUT{annee}
+            {competence.code} · {competence.troncCommun ? "Tronc commun" : `Parcours ${infosParcours(donnees.ref, etudiant.parcours).code}`} · BUT{annee}
           </div>
           <h2 className="mt-1 text-xl font-semibold">{competence.intitule}</h2>
           <p className="mt-1 text-sm">
@@ -353,21 +381,21 @@ export function VueCompetence({
               {traces.length === 0 && <p className="mb-3 text-sm text-muted">Aucune trace déposée.</p>}
               <ul className="space-y-3">
                 {traces.map((t) => (
-                  <CarteTrace key={t.id} trace={t} modifiable={modifiable} />
+                  <CarteTrace key={t.id} trace={t} modifiable={modifiable} acs={acs} />
                 ))}
               </ul>
             </>
           )}
           {modifiable && traces.length < MAX_TRACES_PAR_COMPETENCE && (
             <div className="mt-4">
-              <FormNouvelleTrace {...cellule} />
+              <FormNouvelleTrace {...cellule} acs={acs} />
             </div>
           )}
         </Carte>
       </div>
 
       <aside className="space-y-6">
-        {enseignant ? (
+        {evaluer ? (
           <Carte titre="Évaluation">
             <StatutPublication evaluation={evaluation} />
             {evaluation && modifieApresEval && (
@@ -380,7 +408,28 @@ export function VueCompetence({
               niveau={evaluation?.niveau ?? "non_evalue"}
               note={evaluation?.note ?? null}
               commentaire={evaluation?.commentaire ?? ""}
+              grille={competence.grille ?? []}
+              points={lirePointsGrille(evaluation?.grille, competence.grille)}
             />
+          </Carte>
+        ) : pair ? (
+          <Carte titre="Votre évaluation (pair évaluateur)">
+            {publie ? (
+              <>
+                <p className="mb-3 text-xs text-muted">
+                  Sans note : un niveau et un commentaire bienveillant. L&apos;étudiant·e et son référent·e les lisent dès l&apos;enregistrement.
+                </p>
+                <FormEvaluationPair
+                  {...cellule}
+                  niveau={pairEval?.niveau ?? "non_evalue"}
+                  commentaire={pairEval?.commentaire ?? ""}
+                  grille={competence.grille ?? []}
+                  points={lirePointsGrille(pairEval?.grille, competence.grille)}
+                />
+              </>
+            ) : (
+              <p className="text-sm text-muted">Ce dépôt n&apos;est pas encore publié : il sera évaluable une fois partagé par l&apos;étudiant·e.</p>
+            )}
           </Carte>
         ) : (
           evaluation?.publiee_le &&
@@ -393,15 +442,30 @@ export function VueCompetence({
           )
         )}
 
+        {pairEval && !pair && <CarteEvaluationPair evaluation={pairEval} grille={competence.grille} />}
+
         <Carte titre="Apprentissages critiques visés" className="text-sm">
           <ul className="space-y-1.5">
-            {niveau.apprentissagesCritiques.map((ac, i) => (
-              <li key={ac} className="flex gap-2">
-                <span className="shrink-0 font-mono text-xs font-semibold leading-5 text-primary">{codeAC(competence, annee, i)}</span>
-                <span>{ac}</span>
-              </li>
-            ))}
+            {acs.map((ac) => {
+              // Nombre de traces (visibles) qui déclarent couvrir cet AC.
+              const n = traces.filter((t) => acsDeTrace(t).includes(ac.code)).length;
+              return (
+                <li key={ac.code} className="flex gap-2">
+                  <span className="shrink-0 font-mono text-xs font-semibold leading-5 text-primary">{ac.code}</span>
+                  <span className="flex-1">{ac.libelle}</span>
+                  {visibleParReferent && (
+                    <span
+                      title={`${n} trace${n > 1 ? "s" : ""} couvrant cet apprentissage critique`}
+                      className={`h-fit shrink-0 rounded-full px-1.5 text-[11px] font-medium ${n ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-500"}`}
+                    >
+                      {n}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
+          {visibleParReferent && <p className="mt-2 text-[11px] text-muted">À droite : nombre de traces qui couvrent chaque AC.</p>}
           <details className="mt-4">
             <summary className="cursor-pointer text-xs font-medium text-primary">Composantes essentielles et situations professionnelles</summary>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
@@ -416,6 +480,20 @@ export function VueCompetence({
             </ul>
           </details>
         </Carte>
+
+        {competence.grille?.length && !evaluer && !pair ? (
+          <Carte titre="Grille d'évaluation" className="text-sm">
+            <ul className="space-y-1">
+              {competence.grille.map((c) => (
+                <li key={c.libelle} className="flex justify-between gap-3">
+                  <span>{c.libelle}</span>
+                  <span className="shrink-0 tabular-nums text-muted">{String(c.points).replace(".", ",")} pts</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted">Total ramené sur {NOTE_MAX}.</p>
+          </Carte>
+        ) : null}
 
         {!enseignant && (
           <Carte titre="Structurer son argumentaire" className="text-sm">
@@ -432,7 +510,7 @@ export function VueCompetence({
           </Carte>
         )}
 
-        {enseignant && (
+        {donnees.droits.enseignant && (
           <Carte titre="Historique de ce dépôt" className="text-sm">
             <Journal entrees={journal} sansCompetence />
           </Carte>
@@ -442,7 +520,8 @@ export function VueCompetence({
   );
 }
 
-function CarteTrace({ trace, modifiable }: { trace: Trace; modifiable: boolean }) {
+function CarteTrace({ trace, modifiable, acs }: { trace: Trace; modifiable: boolean; acs: { code: string; libelle: string }[] }) {
+  const coches = acsDeTrace(trace);
   return (
     <li className="rounded-lg border border-line p-3">
       <div className="flex items-start gap-3">
@@ -450,6 +529,24 @@ function CarteTrace({ trace, modifiable }: { trace: Trace; modifiable: boolean }
         <div className="min-w-0 flex-1">
           <div className="font-medium">{trace.titre}</div>
           {trace.description && <div className="text-sm text-muted">{trace.description}</div>}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {trace.date_realisation && (
+              <span className="mr-1 text-xs text-foreground">Réalisée le {dateCourte(trace.date_realisation)}</span>
+            )}
+            {coches.length ? (
+              coches.map((code) => (
+                <span
+                  key={code}
+                  title={acs.find((a) => a.code === code)?.libelle ?? "Apprentissage critique"}
+                  className="rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary"
+                >
+                  {code}
+                </span>
+              ))
+            ) : (
+              <span className="text-xs italic text-amber-700">AC non renseignés</span>
+            )}
+          </div>
           <div className="mt-1 text-xs text-muted">
             {trace.fichier_nom} · {taille(trace.taille)} · déposée le {dateCourte(trace.depose_le)}
             {trace.maj_le !== trace.depose_le && ` · modifiée ${dateRelative(trace.maj_le)}`}
@@ -465,10 +562,52 @@ function CarteTrace({ trace, modifiable }: { trace: Trace; modifiable: boolean }
       </details>
       {modifiable && (
         <div className="mt-2">
-          <EditionTrace traceId={trace.id} titre={trace.titre} description={trace.description} />
+          <EditionTrace
+            traceId={trace.id}
+            titre={trace.titre}
+            description={trace.description}
+            acs={acs}
+            coches={coches}
+            dateRealisation={trace.date_realisation ?? ""}
+          />
         </div>
       )}
     </li>
+  );
+}
+
+// Évaluation laissée par l'étudiant·e évaluateur·rice, lue par l'étudiant·e et ses enseignant·e·s.
+function CarteEvaluationPair({ evaluation, grille }: { evaluation: EvaluationPair & { evaluateur_nom: string }; grille?: Competence["grille"] }) {
+  const points = lirePointsGrille(evaluation.grille, grille);
+  const proposee = noteProposeeGrille(points, grille);
+  return (
+    <Carte titre="Évaluation par un pair" className="text-sm">
+      <BadgeEvaluation niveau={evaluation.niveau} />
+      <p className="mt-3 whitespace-pre-wrap">{evaluation.commentaire}</p>
+      {grille?.length && points.some((p) => p !== null) ? (
+        <ul className="mt-3 space-y-1 text-xs text-muted">
+          {grille.map((c, i) => (
+            <li key={c.libelle} className="flex justify-between gap-3">
+              <span>{c.libelle}</span>
+              <span className="shrink-0 tabular-nums">
+                {points[i] === null ? "—" : String(points[i]).replace(".", ",")} / {String(c.points).replace(".", ",")}
+              </span>
+            </li>
+          ))}
+          {proposee !== null && (
+            <li className="flex justify-between gap-3 border-t border-line pt-1 font-medium text-foreground">
+              <span>Total indicatif</span>
+              <span className="tabular-nums">
+                {formatNote(proposee)} (sur {totalPointsGrille(grille)} pts)
+              </span>
+            </li>
+          )}
+        </ul>
+      ) : null}
+      <p className="mt-3 text-xs text-muted">
+        Par {evaluation.evaluateur_nom} (étudiant·e évaluateur·rice) · {dateRelative(evaluation.maj_le)} · ne compte pas dans la note.
+      </p>
+    </Carte>
   );
 }
 
@@ -497,7 +636,7 @@ export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPort
           </tr>
         </thead>
         <tbody>
-          {competencesDeLAnnee(annee, donnees.etudiant.parcours).map((c) => {
+          {competencesDeLAnnee(donnees.ref, annee, donnees.etudiant.parcours).map((c) => {
             const ev = donnees.evaluations.find((e) => e.annee === annee && e.competence === c.code);
             const niveau = (publie ? ev?.niveau_publie : ev?.niveau) ?? "non_evalue";
             const note = publie ? (ev?.note_publiee ?? null) : (ev?.note ?? null);
@@ -506,7 +645,7 @@ export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPort
               <tr key={c.code} className="border-b border-line last:border-0">
                 <td className="px-4 py-2.5">
                   <span className="flex items-center gap-2">
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${COULEURS_COMPETENCE[c.code].pastille}`} />
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${couleurCompetence(c.code).pastille}`} />
                     <span>
                       <strong>{c.code}</strong> {c.nomCourt}
                     </span>
@@ -535,9 +674,9 @@ export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPort
   );
 }
 
-export async function VueSuivi({ donnees, utilisateur, annee }: { donnees: DonneesPortfolio; utilisateur: Utilisateur; annee: AnneeBUT }) {
+export async function VueSuivi({ donnees, annee }: { donnees: DonneesPortfolio; annee: AnneeBUT }) {
   const { etudiant } = donnees;
-  const enseignant = await suitEtudiant(utilisateur, etudiant.id);
+  const enseignant = donnees.droits.evaluer;
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2">
@@ -614,22 +753,15 @@ function notesEnAttente(donnees: DonneesPortfolio, annee: number) {
 
 // ---------- Portfolio complet ----------
 
-export async function VueComplete({
-  donnees,
-  utilisateur,
-  anneeMax,
-}: {
-  donnees: DonneesPortfolio;
-  utilisateur: Utilisateur;
-  anneeMax: AnneeBUT;
-}) {
+export async function VueComplete({ donnees, anneeMax }: { donnees: DonneesPortfolio; anneeMax: AnneeBUT }) {
   const { etudiant, presentation } = donnees;
   const annees = ([1, 2, 3] as AnneeBUT[]).filter((a) => a <= anneeMax);
-  const enseignant = await suitEtudiant(utilisateur, etudiant.id);
+  const { evaluer: enseignant, externe, pair } = donnees.droits;
   const depotsPublies = depotsPublieSet(donnees.depots);
-  const presentationVisible = !enseignant || !!presentation?.publie_le;
+  const presentationVisible = !externe || !!presentation?.publie_le;
   return (
     <div className="space-y-6">
+      {!pair && (
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface p-4">
         <p className="text-sm text-muted">
           Le PDF réunit la présentation, les argumentaires, les évaluations publiées et toutes les traces, dans l&apos;ordre des compétences.
@@ -643,13 +775,14 @@ export async function VueComplete({
           </a>
         </div>
       </div>
+      )}
 
       <Carte>
         <h2 className="text-xl font-semibold">
           {etudiant.prenom} {etudiant.nom}
         </h2>
         <p className="text-sm text-muted">
-          BUT{anneeMax} GEA · parcours {infosParcours(etudiant.parcours).code} · {etudiant.email}
+          BUT{anneeMax} GEA · parcours {infosParcours(donnees.ref, etudiant.parcours).code} · {etudiant.email}
         </p>
         {!presentationVisible ? (
           <p className="mt-4 text-sm text-muted">Brouillon non publié : l&apos;étudiant·e n&apos;a pas encore partagé sa présentation.</p>
@@ -678,12 +811,13 @@ export async function VueComplete({
               />
             )}
           </div>
-          {competencesDeLAnnee(annee, donnees.etudiant.parcours).map((c) => {
-            const visible = !enseignant || depotsPublies.has(cleDepot(annee, c.code));
+          {competencesDeLAnnee(donnees.ref, annee, donnees.etudiant.parcours).map((c) => {
+            const visible = !externe || depotsPublies.has(cleDepot(annee, c.code));
             const arg = visible ? donnees.argumentaires.find((a) => a.annee === annee && a.competence === c.code) : undefined;
             const traces = visible ? donnees.traces.filter((t) => t.annee === annee && t.competence === c.code) : [];
-            const ev = donnees.evaluations.find((e) => e.annee === annee && e.competence === c.code);
-            const couleur = COULEURS_COMPETENCE[c.code];
+            // Le pair évaluateur ne voit pas les évaluations ni les notes des enseignant·e·s.
+            const ev = pair ? undefined : donnees.evaluations.find((e) => e.annee === annee && e.competence === c.code);
+            const couleur = couleurCompetence(c.code);
             return (
               <article key={c.code} className="break-inside-avoid rounded-xl border border-line bg-surface p-5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -720,6 +854,12 @@ export async function VueComplete({
                                 {t.titre}
                               </a>
                               {t.description && <span className="text-muted"> — {t.description}</span>}
+                              {(acsDeTrace(t).length > 0 || t.date_realisation) && (
+                                <span className="text-xs text-muted">
+                                  {" "}
+                                  · {[t.date_realisation && dateCourte(t.date_realisation), acsDeTrace(t).join(", ")].filter(Boolean).join(" · ")}
+                                </span>
+                              )}
                             </li>
                           ))}
                         </ul>
@@ -738,14 +878,16 @@ export async function VueComplete({
               </article>
             );
           })}
-          <div className="space-y-2 break-inside-avoid">
-            <h3 className="text-sm font-semibold">Rendez-vous de suivi et notes finales · BUT{annee}</h3>
-            <SyntheseNotes donnees={donnees} annee={annee} publie />
-          </div>
+          {!pair && (
+            <div className="space-y-2 break-inside-avoid">
+              <h3 className="text-sm font-semibold">Rendez-vous de suivi et notes finales · BUT{annee}</h3>
+              <SyntheseNotes donnees={donnees} annee={annee} publie />
+            </div>
+          )}
         </section>
       ))}
 
-      {enseignant && (
+      {donnees.droits.enseignant && (
         <Carte titre="Journal complet des dépôts et modifications" className="no-print text-sm">
           <Journal entrees={donnees.journal} />
         </Carte>
@@ -772,7 +914,7 @@ export function Journal({
         const parEnseignant = e.acteur_role !== "etudiant";
         return (
           <li key={e.id} className="flex gap-2.5">
-            <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${parEnseignant ? "bg-primary" : e.competence ? COULEURS_COMPETENCE[e.competence]?.pastille : "bg-slate-400"}`} />
+            <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${parEnseignant ? "bg-primary" : e.competence ? couleurCompetence(e.competence).pastille : "bg-slate-400"}`} />
             <div className="min-w-0">
               <div>
                 <span className="font-medium">{avecEtudiant && !parEnseignant ? e.etudiant_nom : e.acteur_nom}</span>{" "}

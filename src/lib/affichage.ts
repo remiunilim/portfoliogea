@@ -106,3 +106,10 @@ export function journalVisible<T extends { annee: number | null; competence: str
 ): T[] {
   return entrees.filter((j) => entreeJournalVisible(j, depotsPublies, presentationPubliee));
 }
+
+// Couleur d'une compétence : C1 à C5 ont la leur ; un code ajouté par l'administrateur (C6…)
+// reçoit une couleur neutre.
+const COULEUR_PAR_DEFAUT = { pastille: "bg-slate-500", texte: "text-slate-800", fond: "bg-slate-50", bord: "border-slate-200" };
+export function couleurCompetence(code: string) {
+  return COULEURS_COMPETENCE[code] ?? COULEUR_PAR_DEFAUT;
+}

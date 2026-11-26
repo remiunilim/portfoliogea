@@ -16,6 +16,10 @@ import {
   rendezVousNonPublie,
   listerEnseignants,
   listerEtudiants,
+  pnParAnnee,
+  referentielDe,
+  tousLesCodesParcours,
+  tousLesReferentiels,
   type Utilisateur,
 } from "@/lib/db";
 import { estAdmin, estEnseignant, utilisateurCourant } from "@/lib/session";
@@ -25,16 +29,17 @@ import {
   estAnneeBUT,
   formatNote,
   infosParcours,
-  nomsCourtsParCode,
-  PARCOURS_CONFIGURES,
   PARCOURS_PAR_DEFAUT,
   pourcentage,
   RENDEZ_VOUS,
   type AnneeBUT,
+  type Competence,
 } from "@/lib/referentiel";
-import { cleDepot, COULEURS_COMPETENCE, dateRelative, depotsPublieSet, entreeJournalVisible } from "@/lib/affichage";
+import { cleDepot, couleurCompetence, dateRelative, depotsPublieSet, entreeJournalVisible } from "@/lib/affichage";
 
 type EtatCellule = {
+  // Compétence absente du référentiel ou du parcours de cet·te étudiant·e cette année.
+  sansObjet?: boolean;
   depot: "vide" | "partiel" | "complet";
   nbTraces: number;
   aArgumentaire: boolean;
@@ -52,31 +57,48 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
   if (!u) redirect("/connexion");
   if (!estEnseignant(u)) redirect(`/portfolio/${u.id}`);
 
-  const { promo: promoParam, referent: referentParam, parcours: parcoursParam } = await props.searchParams;
+  const { promo: promoParam, referent: referentParam, parcours: parcoursParam, tous: tousParam } = await props.searchParams;
   const promoDemandee = Number(promoParam);
   const promo: AnneeBUT = estAnneeBUT(promoDemandee) ? promoDemandee : 1;
-  const filtreParcours = typeof parcoursParam === "string" && PARCOURS_CONFIGURES[parcoursParam] ? parcoursParam : "";
-  // Les codes C1 à C5 sont communs à tous les parcours ; seuls les intitulés de C4 et C5 changent.
-  const competences = competencesDeLAnnee(promo, filtreParcours || PARCOURS_PAR_DEFAUT);
-  const enTete = (code: string, nomParDefaut: string, troncCommun: boolean) =>
-    troncCommun || filtreParcours ? nomParDefaut : "selon parcours";
+  const codesParcours = tousLesCodesParcours();
+  const filtreParcours = typeof parcoursParam === "string" && codesParcours.includes(parcoursParam) ? parcoursParam : "";
 
-  // Un enseignant ne voit que ses étudiants ; l'administrateur voit tout le monde et peut filtrer par référent.
+  // Un enseignant voit ses étudiants, ou tous les étudiants avec le bouton « Afficher tous les
+  // étudiants » (consultation seule pour ceux qu'il ne suit pas) ; l'administrateur voit tout le
+  // monde et peut filtrer par référent.
   const admin = estAdmin(u);
+  const tous = !admin && tousParam === "1";
   const enseignants = await listerEnseignants();
-  const filtreReferent = admin ? (typeof referentParam === "string" ? referentParam : "") : u.id;
+  const filtreReferent = admin ? (typeof referentParam === "string" ? referentParam : "") : tous ? "" : u.id;
   const visible = (e: Utilisateur) =>
     (!filtreReferent || (filtreReferent === "aucun" ? !e.referent_id : e.referent_id === filtreReferent)) &&
-    (!filtreParcours || infosParcours(e.parcours).code === filtreParcours);
+    (!filtreParcours || infosParcours(referentielDe(e), e.parcours).code === filtreParcours);
   const etudiants = (await listerEtudiants({ anneeBut: promo })).filter(visible);
   const effectifs = Object.fromEntries(
     await Promise.all(ANNEES.map(async (a) => [a, (await listerEtudiants({ anneeBut: a })).filter(visible).length])),
   );
-  const lienFiltre = (p: { promo?: number; referent?: string; parcours?: string }) => {
+  const lienFiltre = (p: { promo?: number; referent?: string; parcours?: string; tous?: boolean }) => {
     const ref = p.referent ?? filtreReferent;
     const parc = p.parcours ?? filtreParcours;
-    return `/enseignant?promo=${p.promo ?? promo}${admin && ref ? `&referent=${ref}` : ""}${parc ? `&parcours=${parc}` : ""}`;
+    const t = p.tous ?? tous;
+    return `/enseignant?promo=${p.promo ?? promo}${admin && ref ? `&referent=${ref}` : ""}${parc ? `&parcours=${parc}` : ""}${!admin && t ? "&tous=1" : ""}`;
   };
+  // Bouton à côté de BUT1 BUT2 BUT3 : bascule entre « mes étudiants » et « tous les étudiants ».
+  const vueMesEtudiants = admin ? filtreReferent === u.id : !tous;
+  const lienBascule = admin ? lienFiltre({ referent: vueMesEtudiants ? "" : u.id }) : lienFiltre({ tous: !tous });
+
+  // Colonnes : les compétences de l'année, selon la version du référentiel (PN) et le parcours de
+  // chaque étudiant·e affiché·e (une promotion peut mêler deux PN, ex. redoublants). Sans étudiant,
+  // celles de la version attribuée aux nouveaux comptes de cette année.
+  const refParDefaut = referentielDe((await pnParAnnee())[promo]);
+  const competencesEtu = (e: Utilisateur) => competencesDeLAnnee(referentielDe(e), promo, e.parcours);
+  const toutes: Competence[] = etudiants.length
+    ? etudiants.flatMap(competencesEtu)
+    : competencesDeLAnnee(refParDefaut, promo, filtreParcours || PARCOURS_PAR_DEFAUT);
+  const competences = [...new Map(toutes.map((c) => [c.code, c])).values()].sort((a, b) => a.code.localeCompare(b.code, "fr", { numeric: true }));
+  const nomsParCode = (code: string) => [...new Set(toutes.filter((c) => c.code === code).map((c) => c.nomCourt))];
+  const enTete = (code: string, nomParDefaut: string) => (nomsParCode(code).length > 1 ? "selon parcours" : nomParDefaut);
+  const plusieursPN = new Set(etudiants.map((e) => referentielDe(e).code)).size > 1;
   const nomReferent = (id: string | null) => {
     const r = enseignants.find((e) => e.id === id);
     return r ? `${r.prenom} ${r.nom}` : "Sans référent";
@@ -91,6 +113,10 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
 
   const lignes = await Promise.all(
     etudiants.map(async (etu) => {
+      // Étudiant·e suivi·e (référent·e ou administrateur) : brouillons d'évaluation et « nouveau » ;
+      // sinon, consultation : seulement ce qui est publié.
+      const suivi = admin || etu.referent_id === u.id;
+      const codesEtu = new Set(competencesEtu(etu).map((c) => c.code));
       const args = await getArgumentaires(etu.id);
       const traces = await getTraces(etu.id);
       const evals = await getEvaluations(etu.id);
@@ -104,6 +130,10 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
       const vu = await getDerniereConsultation(u.id, etu.id);
       const cellules: Record<string, EtatCellule> = {};
       for (const c of competences) {
+        if (!codesEtu.has(c.code)) {
+          cellules[c.code] = { sansObjet: true, depot: "vide", nbTraces: 0, aArgumentaire: false, note: null, publiee: false, nonPublie: false, nouveau: false, aRevoir: false };
+          continue;
+        }
         const publie = depotsPublies.has(cleDepot(promo, c.code));
         const aArgumentaire = publie && !!args.find((a) => a.annee === promo && a.competence === c.code)?.texte.trim();
         const nbTraces = publie ? traces.filter((t) => t.annee === promo && t.competence === c.code).length : 0;
@@ -113,29 +143,37 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
           depot: aArgumentaire && nbTraces ? "complet" : aArgumentaire || nbTraces ? "partiel" : "vide",
           nbTraces,
           aArgumentaire,
-          evaluation: ev?.niveau,
-          note: ev?.note ?? null,
+          evaluation: suivi ? ev?.niveau : (ev?.niveau_publie ?? undefined),
+          note: suivi ? (ev?.note ?? null) : (ev?.note_publiee ?? null),
           publiee: !!ev?.publiee_le,
-          nonPublie: !!ev && ev.niveau !== "non_evalue" && brouillonNonPublie(ev),
-          nouveau: !!derniereModif && (!vu || derniereModif > vu),
-          aRevoir: !!ev && !!derniereModif && derniereModif > ev.maj_le,
+          nonPublie: suivi && !!ev && ev.niveau !== "non_evalue" && brouillonNonPublie(ev),
+          nouveau: suivi && !!derniereModif && (!vu || derniereModif > vu),
+          aRevoir: suivi && !!ev && !!derniereModif && derniereModif > ev.maj_le,
           derniereModif,
         };
       }
       // Années antérieures complétées après coup (historique BUT1/BUT2).
       const historique = [...modifs.entries()].filter(([cle]) => Number(cle.split("-")[0]) < promo).length;
-      const rdv = (await getRendezVous(etu.id)).filter((r) => r.annee === promo);
-      return { etu, cellules, historique, rdv, depotsPublies, presentationPubliee: !!presentation?.publie_le };
+      const rdv = (await getRendezVous(etu.id))
+        .filter((r) => r.annee === promo)
+        // Hors de ses étudiants, un·e enseignant·e ne voit que les notes publiées.
+        .map((r) => (suivi ? r : { ...r, note: r.publie_le ? r.note_publiee : null, publie_le: r.publie_le, note_publiee: r.note_publiee }));
+      return { etu, cellules, historique, rdv, depotsPublies, presentationPubliee: !!presentation?.publie_le, suivi };
     }),
   );
 
-  const toutes = lignes.flatMap((l) => Object.values(l.cellules));
+  const cellulesUtiles = lignes.flatMap((l) => Object.values(l.cellules)).filter((c) => !c.sansObjet);
   const stats = {
-    complets: toutes.filter((c) => c.depot === "complet").length,
-    publiees: toutes.filter((c) => c.publiee).length,
-    aPublier: toutes.filter((c) => c.nonPublie).length + lignes.flatMap((l) => l.rdv).filter(rendezVousNonPublie).length,
-    nouveaux: toutes.filter((c) => c.nouveau).length,
-    total: toutes.length,
+    complets: cellulesUtiles.filter((c) => c.depot === "complet").length,
+    publiees: cellulesUtiles.filter((c) => c.publiee).length,
+    aPublier:
+      cellulesUtiles.filter((c) => c.nonPublie).length +
+      lignes
+        .filter((l) => l.suivi)
+        .flatMap((l) => l.rdv)
+        .filter(rendezVousNonPublie).length,
+    nouveaux: cellulesUtiles.filter((c) => c.nouveau).length,
+    total: cellulesUtiles.length,
   };
   const infosParEtudiant = new Map(lignes.map((l) => [l.etu.id, { depotsPublies: l.depotsPublies, presentationPubliee: l.presentationPubliee }]));
   const journal = (
@@ -158,12 +196,18 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
         <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold">{admin ? "Suivi des portfolios" : "Mes étudiants"}</h1>
+            <h1 className="text-2xl font-semibold">{admin ? "Suivi des portfolios" : tous ? "Tous les étudiants" : "Mes étudiants"}</h1>
             <p className="text-sm text-muted">
-              {admin ? "Vue administrateur : tous les étudiants" : "Étudiants dont vous êtes l'enseignant·e référent·e"}
+              {admin
+                ? vueMesEtudiants
+                  ? "Vue administrateur : étudiants dont vous êtes l'enseignant·e référent·e"
+                  : "Vue administrateur : tous les étudiants"
+                : tous
+                  ? "Tous les portfolios en consultation ; vous évaluez seulement les étudiants dont vous êtes le ou la référent·e"
+                  : "Étudiants dont vous êtes l'enseignant·e référent·e"}
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1 rounded-lg border border-line bg-surface p-1">
               {ANNEES.map((a) => (
                 <Link
@@ -175,6 +219,14 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                 </Link>
               ))}
             </div>
+            <Link
+              href={lienBascule}
+              className={`rounded-md border px-3 py-2 text-sm font-medium ${
+                vueMesEtudiants ? "border-line bg-surface hover:bg-primary-soft" : "border-primary bg-primary-soft text-primary hover:opacity-90"
+              }`}
+            >
+              {vueMesEtudiants ? "Afficher tous les étudiants" : "Afficher mes étudiants"}
+            </Link>
             <a
               href={lienExport}
               className="rounded-md border border-line bg-surface px-3 py-2 text-sm font-medium hover:bg-primary-soft"
@@ -207,19 +259,20 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
 
         <div className="mb-5 flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted">Parcours :</span>
-          {[{ code: "", libelle: "Tous" }, ...Object.values(PARCOURS_CONFIGURES).map((p) => ({ code: p.code, libelle: p.code }))].map((p) => (
+          {[{ code: "", libelle: "Tous" }, ...codesParcours.map((code) => ({ code, libelle: code }))].map((p) => (
             <Link
               key={p.code || "tous"}
               href={lienFiltre({ parcours: p.code })}
-              title={p.code ? PARCOURS_CONFIGURES[p.code].intitule : "Tous les parcours"}
+              title={p.code ? (tousLesReferentiels().flatMap((r) => r.parcours).find((x) => x.code === p.code)?.intitule ?? p.code) : "Tous les parcours"}
               className={`rounded-full border px-3 py-1 ${filtreParcours === p.code ? "border-primary bg-primary-soft text-primary" : "border-line bg-surface hover:bg-primary-soft"}`}
             >
               {p.libelle}
             </Link>
           ))}
           {!filtreParcours && competences.some((c) => !c.troncCommun) && (
-            <span className="text-xs text-muted">C4 et C5 dépendent du parcours de chaque étudiant·e.</span>
+            <span className="text-xs text-muted">Les compétences de parcours dépendent du parcours de chaque étudiant·e.</span>
           )}
+          {plusieursPN && <span className="text-xs text-amber-800">Cette promotion mêle plusieurs programmes nationaux (PN) : « — » si une compétence ne concerne pas l&apos;étudiant·e.</span>}
         </div>
 
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -240,11 +293,11 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                     <th
                       key={c.code}
                       className="px-2 py-3 text-center font-medium"
-                      title={c.troncCommun || filtreParcours ? c.intitule : `Selon le parcours : ${nomsCourtsParCode(c.code).join(", ")}`}
+                      title={nomsParCode(c.code).length > 1 ? `Selon le parcours : ${nomsParCode(c.code).join(", ")}` : c.intitule}
                     >
                       <span className="inline-flex items-center gap-1.5">
-                        <span className={`h-2 w-2 rounded-full ${COULEURS_COMPETENCE[c.code].pastille}`} />
-                        {c.code} {enTete(c.code, c.nomCourt, c.troncCommun)}
+                        <span className={`h-2 w-2 rounded-full ${couleurCompetence(c.code).pastille}`} />
+                        {c.code} {enTete(c.code, c.nomCourt)}
                       </span>
                     </th>
                   ))}
@@ -256,16 +309,18 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                 </tr>
               </thead>
               <tbody>
-                {lignes.map(({ etu, cellules, historique, rdv }) => (
+                {lignes.map(({ etu, cellules, historique, rdv, suivi }) => (
                   <tr key={etu.id} className="border-b border-line last:border-0">
                     <td className="px-4 py-3">
                       <Link href={`/portfolio/${etu.id}?annee=${promo}&onglet=complet`} className="font-medium hover:text-primary hover:underline">
                         {etu.nom} {etu.prenom}
                       </Link>
                       <div className="text-xs text-muted">
-                        {infosParcours(etu.parcours).code}
+                        {infosParcours(referentielDe(etu), etu.parcours).code}
                         {etu.groupe && ` · ${etu.groupe}`}
-                        {admin && ` · ${nomReferent(etu.referent_id)}`}
+                        {(admin || tous) && ` · ${nomReferent(etu.referent_id)}`}
+                        {plusieursPN && ` · ${referentielDe(etu).code}`}
+                        {!suivi && " · consultation"}
                         {historique > 0 && ` · historique complété (${historique})`}
                       </div>
                     </td>
@@ -283,7 +338,7 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                             className="inline-flex min-w-[56px] flex-col items-center rounded-lg border border-line px-2 py-1.5 hover:ring-2 hover:ring-primary/30"
                           >
                             <span className="text-sm font-semibold tabular-nums">{r?.note !== null && r?.note !== undefined ? formatNote(r.note) : "—"}</span>
-                            {r && rendezVousNonPublie(r) && <span className="text-[10px] text-slate-500">non publiée</span>}
+                            {suivi && r && rendezVousNonPublie(r) && <span className="text-[10px] text-slate-500">non publiée</span>}
                           </Link>
                         </td>
                       );
@@ -293,7 +348,7 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                 {lignes.length === 0 && (
                   <tr>
                     <td colSpan={competences.length + 1 + RENDEZ_VOUS.length} className="px-4 py-8 text-center text-muted">
-                      {admin ? "Aucun étudiant pour ce filtre." : "Aucun étudiant ne vous est affecté dans cette promotion."}
+                      {admin || tous ? "Aucun étudiant pour ce filtre." : "Aucun étudiant ne vous est affecté dans cette promotion."}
                     </td>
                   </tr>
                 )}
@@ -327,6 +382,13 @@ function Indicateur({ valeur, libelle, ton }: { valeur: React.ReactNode; libelle
 }
 
 function CelluleSuivi({ href, etat }: { href: string; etat: EtatCellule }) {
+  if (etat.sansObjet) {
+    return (
+      <span title="Compétence non travaillée par cet·te étudiant·e (autre parcours ou autre PN)" className="text-slate-300">
+        —
+      </span>
+    );
+  }
   const fond =
     etat.depot === "complet" ? "border-emerald-200 bg-emerald-50/60" : etat.depot === "partiel" ? "border-amber-200 bg-amber-50/60" : "border-dashed border-slate-200";
   const detail = [

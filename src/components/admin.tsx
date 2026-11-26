@@ -294,9 +294,24 @@ type CompteEdite = {
   parcours: string | null;
   referent_id: string | null;
   actif: number;
+  referentiel: string | null;
+  evaluateur: number;
+  evaluateur_id: string | null;
 };
 
-export function FormModifierCompte({ compte, enseignants, parcours }: { compte: CompteEdite; enseignants: Option[]; parcours: readonly string[] }) {
+export function FormModifierCompte({
+  compte,
+  enseignants,
+  parcours,
+  referentiels = [],
+  evaluateurs = [],
+}: {
+  compte: CompteEdite;
+  enseignants: Option[];
+  parcours: readonly string[];
+  referentiels?: Option[];
+  evaluateurs?: Option[];
+}) {
   const [etat, action, enCours] = useActionConservee(modifierCompteAction, null);
   const etudiant = compte.role === "etudiant";
   return (
@@ -356,6 +371,39 @@ export function FormModifierCompte({ compte, enseignants, parcours }: { compte: 
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Groupe</span>
               <input name="groupe" defaultValue={compte.groupe ?? ""} className={champ} />
+            </label>
+            <label className="block text-sm sm:col-span-2">
+              <span className="mb-1 block font-medium">Référentiel de compétences (programme national)</span>
+              <select name="referentiel" defaultValue={compte.referentiel ?? ""} className={champ}>
+                {referentiels.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.nom}
+                  </option>
+                ))}
+              </select>
+              <span className="mt-1 block text-xs text-muted">
+                Fixé à l&apos;entrée en formation et conservé jusqu&apos;au BUT3. À changer seulement pour un cas particulier (redoublement, reprise d&apos;études).
+              </span>
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Étudiant·e évaluateur·rice de ce portfolio</span>
+              <select name="evaluateur_id" defaultValue={compte.evaluateur_id ?? ""} className={champ}>
+                <option value="">Aucun·e</option>
+                {evaluateurs
+                  .filter((e) => e.id !== compte.id)
+                  .map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.nom}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="flex items-start gap-2 self-end pb-2 text-sm">
+              <input type="checkbox" name="evaluateur" value="1" defaultChecked={!!compte.evaluateur} className="mt-0.5 accent-[var(--primary)]" />
+              <span>
+                <span className="font-medium">Étudiant·e évaluateur·rice</span>
+                <span className="block text-xs text-muted">Peut évaluer les portfolios qui lui sont confiés (ex. BUT3 GPRH pour des BUT1).</span>
+              </span>
             </label>
           </>
         ) : (
@@ -430,9 +478,29 @@ export function FormSuppression({ id, nom, role, resume }: { id: string; nom: st
 
 // ---------- Passage d'année et réaffectations groupés ----------
 
-type EtudiantPassage = { id: string; nom: string; annee: number; parcours: string; groupe: string; referent: string; referentId: string };
+type EtudiantPassage = {
+  id: string;
+  nom: string;
+  annee: number;
+  parcours: string;
+  groupe: string;
+  referent: string;
+  referentId: string;
+  evaluateur?: string;
+  pn?: string;
+};
 
-export function FormPassage({ etudiants, enseignants, parcours }: { etudiants: EtudiantPassage[]; enseignants: Option[]; parcours: readonly string[] }) {
+export function FormPassage({
+  etudiants,
+  enseignants,
+  parcours,
+  evaluateurs,
+}: {
+  etudiants: EtudiantPassage[];
+  enseignants: Option[];
+  parcours: readonly string[];
+  evaluateurs: Option[];
+}) {
   const [etat, action, enCours] = useActionState(passageGroupe, null);
   const [filtreAnnee, setFiltreAnnee] = useState<number | 0>(1);
   const [filtreReferent, setFiltreReferent] = useState("");
@@ -516,6 +584,7 @@ export function FormPassage({ etudiants, enseignants, parcours }: { etudiants: E
                 <th className="px-3 py-2 font-medium">Parcours</th>
                 <th className="px-3 py-2 font-medium">Groupe</th>
                 <th className="px-3 py-2 font-medium">Référent</th>
+                <th className="px-3 py-2 font-medium" title="Étudiant·e évaluateur·rice (évaluation par les pairs)">Évaluateur pair</th>
               </tr>
             </thead>
             <tbody>
@@ -526,14 +595,18 @@ export function FormPassage({ etudiants, enseignants, parcours }: { etudiants: E
                   </td>
                   <td className="px-3 py-2 font-medium">{e.nom}</td>
                   <td className="px-3 py-2">BUT{e.annee}</td>
-                  <td className="px-3 py-2">{e.parcours}</td>
+                  <td className="px-3 py-2">
+                    {e.parcours}
+                    {e.pn && <span className="ml-1 text-xs text-muted">· {e.pn}</span>}
+                  </td>
                   <td className="px-3 py-2">{e.groupe || "—"}</td>
                   <td className="px-3 py-2">{e.referent || <span className="text-amber-700">aucun</span>}</td>
+                  <td className="px-3 py-2">{e.evaluateur || <span className="text-muted">—</span>}</td>
                 </tr>
               ))}
               {visibles.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-6 text-center text-muted">
+                  <td colSpan={7} className="px-3 py-6 text-center text-muted">
                     Aucun étudiant pour ce filtre.
                   </td>
                 </tr>
@@ -584,6 +657,21 @@ export function FormPassage({ etudiants, enseignants, parcours }: { etudiants: E
               </option>
             ))}
           </select>
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium">Étudiant·e évaluateur·rice (pairs)</span>
+          <select name="evaluateur" defaultValue="" className={champ}>
+            <option value="">Inchangé</option>
+            <option value="__aucun">Retirer l&apos;évaluateur·rice</option>
+            {evaluateurs.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.nom}
+              </option>
+            ))}
+          </select>
+          {evaluateurs.length === 0 && (
+            <span className="mt-1 block text-xs text-muted">Aucun·e : cochez « Étudiant·e évaluateur·rice » sur la fiche d&apos;un·e étudiant·e (ex. BUT3 GPRH).</span>
+          )}
         </label>
         <div className="text-sm">
           <label className="flex items-center gap-2 font-medium">

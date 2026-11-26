@@ -9,6 +9,8 @@ import {
   getPresentation,
   getTraces,
   getUtilisateur,
+  referentielDe,
+  acsDeTrace,
   type Utilisateur,
 } from "./db";
 import { cleDepot, depotsPublieSet } from "./affichage";
@@ -147,7 +149,8 @@ class Redaction {
 // référent ou l'administrateur) — dans ce cas, les dépôts (présentation, argumentaire, traces) non
 // encore publiés par l'étudiant·e sont omis, comme dans l'affichage à l'écran.
 export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = false): Promise<Uint8Array> {
-  const parcoursEtudiant = infosParcours(etudiant.parcours);
+  const ref = referentielDe(etudiant);
+  const parcoursEtudiant = infosParcours(ref, etudiant.parcours);
   const doc = await PDFDocument.create();
   const nomComplet = `${etudiant.prenom} ${etudiant.nom}`;
   doc.setTitle(`Portfolio de compétences - ${nomComplet}`);
@@ -220,7 +223,7 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
   // ---- Compétences, année par année ----
   for (let annee = 1 as AnneeBUT; annee <= anneeMax; annee = (annee + 1) as AnneeBUT) {
     let premiereDeLAnnee = true;
-    for (const c of competencesDeLAnnee(annee, etudiant.parcours)) {
+    for (const c of competencesDeLAnnee(ref, annee, etudiant.parcours)) {
       const niveau = c.niveaux[annee]!;
       const couleur = COULEURS[c.code as keyof typeof COULEURS] ?? COULEURS.primaire;
       const depotVisible = !pourReferent || depotsPublies.has(cleDepot(annee, c.code));
@@ -279,6 +282,11 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
       tracesComp.forEach((t, i) => {
         r.texte(`Trace ${i + 1} : ${t.titre}`, { police: "grasse" });
         if (t.description) r.texte(t.description, { taille: 9.5, couleur: COULEURS.discret, retrait: 12 });
+        const ac = acsDeTrace(t);
+        const details = [t.date_realisation ? `Réalisée le ${dateCourte(t.date_realisation)}` : "", ac.length ? `AC couverts : ${ac.join(", ")}` : ""]
+          .filter(Boolean)
+          .join(" · ");
+        if (details) r.texte(details, { taille: 9.5, couleur: COULEURS.discret, retrait: 12 });
       });
 
       // Pages des traces, à la suite de la compétence
@@ -339,7 +347,7 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
     );
     const r1 = rdvPublie(annee, 1);
     const r2 = rdvPublie(annee, 2);
-    for (const c of competencesDeLAnnee(annee, etudiant.parcours)) {
+    for (const c of competencesDeLAnnee(ref, annee, etudiant.parcours)) {
       const ev = evaluations.find((e) => e.annee === annee && e.competence === c.code);
       const noteComp = ev?.publiee_le ? ev.note_publiee : null;
       const finale = noteFinale(noteComp, r1, r2);

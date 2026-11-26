@@ -1,6 +1,7 @@
 import { listerEnseignants, listerEtudiants } from "@/lib/db";
 import { genererNotesExcel } from "@/lib/export-notes";
 import { infosParcours } from "@/lib/referentiel";
+import { referentielDe } from "@/lib/db";
 import { estAdmin, estEnseignant, utilisateurCourant } from "@/lib/session";
 
 // Télécharge en Excel les notes (brouillons et publiées) des étudiants, une feuille par année de
@@ -25,7 +26,7 @@ export async function GET(requete: Request) {
   const etudiants = (await listerEtudiants()).filter(
     (e) =>
       (!filtreReferent || (filtreReferent === "aucun" ? !e.referent_id : e.referent_id === filtreReferent)) &&
-      (!parcoursParam || infosParcours(e.parcours).code === parcoursParam),
+      (!parcoursParam || infosParcours(referentielDe(e), e.parcours).code === parcoursParam),
   );
 
   const excel = await genererNotesExcel(etudiants, nomReferent);

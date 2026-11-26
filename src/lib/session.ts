@@ -53,15 +53,26 @@ export function estAdmin(u: Utilisateur | null): boolean {
   return u?.role === "admin";
 }
 
-// L'administrateur suit tous les étudiants ; un enseignant ne suit que ceux dont il est le référent.
+// Évaluer, noter, commenter, tenir les rendez-vous : l'administrateur pour tous les étudiants,
+// un enseignant seulement pour ceux dont il est le référent.
 export async function suitEtudiant(u: Utilisateur | null, etudiantId: string): Promise<boolean> {
   if (estAdmin(u)) return true;
   if (u?.role !== "enseignant") return false;
   return (await getUtilisateur(etudiantId))?.referent_id === u.id;
 }
 
+// Étudiant·e évaluateur·rice à qui ce portfolio est confié (évaluation par les pairs).
+export async function estEvaluateurPair(u: Utilisateur | null, etudiantId: string): Promise<boolean> {
+  if (!u || u.role !== "etudiant" || !u.evaluateur || u.id === etudiantId) return false;
+  return (await getUtilisateur(etudiantId))?.evaluateur_id === u.id;
+}
+
+// Lecture d'un portfolio (parties publiées seulement pour tout autre que l'étudiant·e) : tout
+// enseignant·e peut consulter n'importe quel portfolio ; un·e étudiant·e évaluateur·rice, ceux qui
+// lui sont confiés.
 export async function peutConsulter(u: Utilisateur | null, etudiantId: string): Promise<boolean> {
-  return !!u && (u.id === etudiantId || (await suitEtudiant(u, etudiantId)));
+  if (!u) return false;
+  return u.id === etudiantId || estEnseignant(u) || (await estEvaluateurPair(u, etudiantId));
 }
 
 // Un étudiant ne modifie que son propre portfolio, pour son année en cours et les années passées.

@@ -3,10 +3,9 @@ import { EnTete } from "@/components/EnTete";
 import { FormAjoutEnseignant, FormAjoutEtudiant, FormImport } from "@/components/admin";
 import { affecterReferent, definirCG2PActifAction, definirEnvoiMailsActifAction } from "@/app/actions";
 import Link from "next/link";
-import { cg2pEstActif, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants } from "@/lib/db";
+import { cg2pEstActif, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
 import { ANNEES } from "@/lib/referentiel";
-import { PARCOURS_GEA } from "@/lib/import-etudiants";
 
 // Gestion des étudiants (import, ajout) et des affectations aux référents (réservé à l'administrateur).
 export default async function Affectations() {
@@ -20,7 +19,7 @@ export default async function Affectations() {
   const desactives = await listerComptesDesactives();
   const courriels = await compterCourrielsEnAttente();
   const cg2pActif = await cg2pEstActif();
-  const parcoursDisponibles = cg2pActif ? PARCOURS_GEA : PARCOURS_GEA.filter((p) => p !== "CG2P");
+  const parcoursDisponibles = await parcoursProposes();
   const mailsActifs = await envoiMailsActif();
 
   return (
@@ -36,6 +35,9 @@ export default async function Affectations() {
             <Link href="/admin/archivage" className="rounded-md border border-line bg-surface px-4 py-2 text-sm hover:bg-primary-soft">
               Archivage et suppression
             </Link>
+            <Link href="/admin/referentiels" className="rounded-md border border-line bg-surface px-4 py-2 text-sm hover:bg-primary-soft">
+              Référentiels et grilles
+            </Link>
             <Link href="/admin/transfert" className="rounded-md border border-line bg-surface px-4 py-2 text-sm hover:bg-primary-soft">
               Transfert entre instances
             </Link>
@@ -43,7 +45,7 @@ export default async function Affectations() {
         </div>
         <p className="mb-2 text-sm text-muted">
           Importez les listes d&apos;étudiants, ajoutez des comptes et affectez chaque étudiant·e à son enseignant·e référent·e, seul·e
-          (avec l&apos;administrateur) à voir et évaluer son portfolio.
+          (avec l&apos;administrateur) à évaluer son portfolio ; les autres enseignant·e·s peuvent le consulter.
         </p>
         <p className="mb-4 text-xs text-muted">
           Courriels en attente d&apos;envoi : {courriels.immediat} immédiat(s), {courriels.quotidien} pour le récapitulatif quotidien.

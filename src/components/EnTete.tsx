@@ -31,6 +31,21 @@ export async function EnTete({ utilisateur }: { utilisateur: Utilisateur }) {
                 Étudiants et affectations
               </Link>
             )}
+            {utilisateur.role === "admin" && (
+              <Link href="/admin/referentiels" className="rounded px-3 py-1.5 hover:bg-primary-soft">
+                Référentiels et grilles
+              </Link>
+            )}
+          </nav>
+        )}
+        {utilisateur.role === "etudiant" && !!utilisateur.evaluateur && (
+          <nav className="ml-4 hidden gap-1 text-sm sm:flex">
+            <Link href={`/portfolio/${utilisateur.id}`} className="rounded px-3 py-1.5 hover:bg-primary-soft">
+              Mon portfolio
+            </Link>
+            <Link href="/evaluation-pairs" className="rounded px-3 py-1.5 hover:bg-primary-soft">
+              Portfolios à évaluer
+            </Link>
           </nav>
         )}
         <div className="ml-auto flex items-center gap-3 text-sm">
@@ -56,7 +71,7 @@ export async function EnTete({ utilisateur }: { utilisateur: Utilisateur }) {
               {utilisateur.prenom} {utilisateur.nom}
             </div>
             <div className="text-xs text-muted">
-              {LIBELLE_ROLE[utilisateur.role]}
+              {utilisateur.role === "etudiant" && utilisateur.evaluateur ? "Étudiant·e évaluateur·rice" : LIBELLE_ROLE[utilisateur.role]}
               {utilisateur.annee_but ? ` · BUT${utilisateur.annee_but}` : ""}
             </div>
           </Link>

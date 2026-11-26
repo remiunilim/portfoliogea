@@ -78,13 +78,14 @@ Voir `PASSATION-CLAUDE.md` de la branche `main` pour l'historique complet avant 
 | 20/10/2026 | Audit de sécurité, corrections sur la **nouvelle branche `ovh-v2`** (`ovh` gardée en sauvegarde) : limite des demandes de lien (30/10 min par IP, 200/h au total), en-têtes de sécurité, nodemailer 10, Next.js limité à 127.0.0.1 (déjà corrigé à la main sur le VPS), minuteurs de courriels en interne, HSTS. Aucun changement de base de données : retour à `ovh` possible à tout moment |
 | 03/11/2026 | Commentaires facultatifs de l'enseignant sur la présentation et sur chaque compétence publiée (commun aux branches v2) : notification à l'étudiant, bulle rouge à côté du texte et sur l'onglet tant que non lu, statut « lu » côté référent, retrait par l'auteur ou l'administrateur, suivi dans le transfert entre instances. Nouvelle table `commentaires` créée au démarrage, aucune table existante modifiée |
 | 23/11/2026 | **Branche `demo-v2`** (à partir de `ovh-v2`) pour le serveur de démonstration `test.folio-gea.fr` (dossier `/srv/folio-gea-test`, port 3201, base `folio_gea_test`) : en mode démonstration seulement, choix d'un compte fictif sur `/connexion`, bandeau « données fictives », promotions fictives étoffées et dépôts du jeu de démonstration publiés. Scripts `deploy/installer-serveur-test.sh` (`--reinitialiser`, `--mettre-a-jour`), `folio-gea-test.service`, `apache-folio-gea-test.conf`. Sans effet sur le site réel (MODE_DEMO absent) : fusionnable dans `ovh-v2` |
+| 26/11/2026 | **Branche `demo-v3`** (à partir de `demo-v2`, pour test.folio-gea.fr) : bouton « Afficher tous les étudiants / mes étudiants » (tout enseignant consulte tout portfolio, l'évaluation reste au référent) ; référentiels en base, versionnés par PN et paramétrables par l'administrateur (page *Référentiels et grilles*, `src/app/actions-referentiels.ts`), chaque étudiant garde sa version (`utilisateurs.referentiel`) ; AC cochés et date de réalisation obligatoires au dépôt d'une trace ; grilles d'évaluation par compétence ; étudiant évaluateur (évaluation par les pairs, page `/evaluation-pairs`). Tables `referentiels`, `evaluations_pairs` et nouvelles colonnes créées au démarrage, sans perte de données. Le transfert entre instances ne copie pas encore les référentiels ni les évaluations par les pairs |
 
 ## 8. Reste à faire
 
 1. Choisir et mettre en place le serveur OVH (VPS ou Public Cloud), nom de domaine, certificat HTTPS.
 2. Choisir un service d'envoi de mail transactionnel fiable (voir `README.md`, section « À préparer avant de déployer ») : **bloquant pour un vrai déploiement**, la connexion en dépend entièrement.
 3. Renseigner `APP_BASE_URL` et les `SMTP_*` réels dans `.env.local` sur le serveur, puis sauvegardes MariaDB.
-4. Nouvelle version du référentiel le jour où le nouveau programme national BUT GEA sera publié.
+4. Nouveau PN : créer la version depuis la page *Référentiels et grilles* (branche `demo-v3`), puis l'attribuer aux nouveaux comptes de BUT1.
 5. Activer CG2P quand l'IUT ouvrira ce parcours.
 
 ## 9. Installer sur un nouveau poste
