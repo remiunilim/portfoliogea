@@ -1,9 +1,9 @@
 import { redirect } from "next/navigation";
 import { EnTete } from "@/components/EnTete";
 import { FormAjoutEnseignant, FormAjoutEtudiant, FormImport } from "@/components/admin";
-import { affecterReferent, definirCG2PActifAction, definirEnvoiMailsActifAction } from "@/app/actions";
+import { affecterReferent, definirEnvoiMailsActifAction, definirParcoursActifAction } from "@/app/actions";
 import Link from "next/link";
-import { cg2pEstActif, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants } from "@/lib/db";
+import { parcoursMasques, tousLesReferentiels, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
 import { ANNEES } from "@/lib/referentiel";
 
@@ -18,7 +18,8 @@ export default async function Affectations() {
   const sansReferent = etudiants.filter((e) => !e.referent_id).length;
   const desactives = await listerComptesDesactives();
   const courriels = await compterCourrielsEnAttente();
-  const cg2pActif = await cg2pEstActif();
+  const masques = await parcoursMasques();
+  const tousParcours = tousLesReferentiels().flatMap((r) => r.parcours).filter((p, i, l) => l.findIndex((q) => q.code === p.code) === i);
   const parcoursDisponibles = await parcoursProposes();
   const mailsActifs = await envoiMailsActif();
 
@@ -69,23 +70,23 @@ export default async function Affectations() {
           </button>
         </form>
 
-        <form
-          action={definirCG2PActifAction}
-          className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm"
-        >
-          <input type="hidden" name="actif" value={cg2pActif ? "0" : "1"} />
-          <span>
-            Parcours <strong>CG2P</strong> (Contrôle de gestion et pilotage de la performance) :{" "}
-            {cg2pActif ? (
-              <span className="font-medium text-emerald-700">activé, proposé dans les listes de choix</span>
-            ) : (
-              <span className="text-muted">désactivé, masqué des listes de choix</span>
-            )}
-          </span>
-          <button className="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-primary-soft">
-            {cg2pActif ? "Désactiver" : "Activer"}
-          </button>
-        </form>
+        {/* Parcours des référentiels : chacun activé (proposé dans les listes de choix) ou masqué. */}
+        <div className="mb-6 divide-y divide-line rounded-lg border border-line bg-surface text-sm">
+          {tousParcours.map((p) => {
+            const actif = !masques.includes(p.code);
+            return (
+              <form key={p.code} action={definirParcoursActifAction} className="flex flex-wrap items-center gap-3 px-4 py-2">
+                <input type="hidden" name="parcours" value={p.code} />
+                <input type="hidden" name="actif" value={actif ? "0" : "1"} />
+                <span>
+                  Parcours <strong>{p.code}</strong> ({p.intitule}) :{" "}
+                  {actif ? <span className="font-medium text-emerald-700">activé, proposé dans les listes de choix</span> : <span className="text-muted">masqué des listes de choix</span>}
+                </span>
+                <button className="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-primary-soft">{actif ? "Masquer" : "Activer"}</button>
+              </form>
+            );
+          })}
+        </div>
 
         <section className="mb-6 rounded-xl border border-line bg-surface p-5">
           <h2 className="mb-1 text-base font-semibold">Importer une liste d&apos;étudiants</h2>

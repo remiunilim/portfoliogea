@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { PARCOURS_PAR_DEFAUT, parcoursEstConfigure } from "./referentiel";
 import {
-  cg2pEstActif,
+  parcoursMasques,
   pnParAnnee,
   referentielDe,
   tousLesCodesParcours,
@@ -190,7 +190,7 @@ export async function analyserImport(lignes: LigneBrute[], creerEnseignants: boo
   const enseignants = await listerEnseignants();
   // Les comptes désactivés sont reconnus aussi : un étudiant qui revient est réactivé, pas recréé.
   const etudiants = await listerEtudiants({ inclureDesactives: true });
-  const cg2pActif = await cg2pEstActif();
+  const masques = await parcoursMasques();
   const pn = await pnParAnnee();
   const codesParcours = tousLesCodesParcours();
   const vus = new Map<string, number>();
@@ -214,8 +214,8 @@ export async function analyserImport(lignes: LigneBrute[], creerEnseignants: boo
     const parcours = (l.parcours ?? "").toUpperCase().replace(/\s+/g, "") || "GEMA";
     if (!l.parcours) avertissements.push("Parcours absent : GEMA retenu.");
     else if (!codesParcours.includes(parcours)) erreurs.push(`Parcours « ${l.parcours} » inconnu (${codesParcours.join(", ")}).`);
-    else if (parcours === "CG2P" && !cg2pActif) {
-      avertissements.push("Parcours CG2P pas encore activé par l'administrateur (page Étudiants et affectations) : importé quand même.");
+    else if (masques.includes(parcours)) {
+      avertissements.push(`Parcours ${parcours} masqué par l'administrateur (page Étudiants et affectations) : importé quand même.`);
     } else if (annee && !parcoursEstConfigure(referentielDe(pn[annee as 1 | 2 | 3]), parcours)) {
       avertissements.push(`Parcours ${parcours} absent du référentiel ${pn[annee as 1 | 2 | 3]} : les onglets ${PARCOURS_PAR_DEFAUT} seront affichés en attendant.`);
     }

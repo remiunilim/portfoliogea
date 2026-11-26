@@ -1277,22 +1277,33 @@ export async function marquerConsulte(enseignantId: string, etudiantId: string) 
 
 // ---------- Réglages ----------
 
-const CLE_CG2P_ACTIF = "cg2p_actif";
+const CLE_PARCOURS_MASQUES = "parcours_masques";
 
-// Le référentiel CG2P est configuré dans le code, mais masqué des listes de choix (import,
-// ajout, modification de compte) tant que l'administrateur ne l'a pas activé ici.
-export async function cg2pEstActif(): Promise<boolean> {
+// Parcours masqués des listes de choix (import, ajout, modification de compte), réglés par l'administrateur pour chaque
+// parcours des référentiels (page Étudiants et affectations). Au départ : CG2P, absent à Limoges, sauf s'il avait été
+// activé avec l'ancien réglage « cg2p_actif ».
+export async function parcoursMasques(): Promise<string[]> {
   const pool = await obtenirPool();
-  const [lignes] = await pool.query("SELECT valeur FROM parametres WHERE cle = ?", [CLE_CG2P_ACTIF]);
-  return (lignes as { valeur: string }[])[0]?.valeur === "1";
+  const [lignes] = await pool.query("SELECT cle, valeur FROM parametres WHERE cle IN (?, 'cg2p_actif')", [CLE_PARCOURS_MASQUES]);
+  const l = lignes as { cle: string; valeur: string }[];
+  const enregistre = l.find((x) => x.cle === CLE_PARCOURS_MASQUES);
+  if (enregistre) {
+    try {
+      const v = JSON.parse(enregistre.valeur);
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string");
+    } catch {
+      /* illisible : valeur de départ */
+    }
+  }
+  return l.find((x) => x.cle === "cg2p_actif")?.valeur === "1" ? [] : ["CG2P"];
 }
 
-export async function definirCG2PActif(actif: boolean) {
+export async function definirParcoursMasque(code: string, masque: boolean) {
+  const l = new Set(await parcoursMasques());
+  if (masque) l.add(code);
+  else l.delete(code);
   const pool = await obtenirPool();
-  await pool.query(
-    `INSERT INTO parametres (cle, valeur) VALUES (?, ?) ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)`,
-    [CLE_CG2P_ACTIF, actif ? "1" : "0"],
-  );
+  await pool.query(`INSERT INTO parametres (cle, valeur) VALUES (?, ?) ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)`, [CLE_PARCOURS_MASQUES, JSON.stringify([...l].sort())]);
 }
 
 const CLE_ENVOI_MAILS_ACTIF = "envoi_mails_actif";
@@ -1470,11 +1481,11 @@ export function tousLesCodesParcours(): string[] {
   return [...new Set(codes)];
 }
 
-// Parcours proposés dans les listes de choix : CG2P reste masqué tant qu'il n'est pas activé,
-// sauf pour un compte déjà affecté à ce parcours.
+// Parcours proposés dans les listes de choix : les parcours masqués par l'administrateur n'y sont pas, sauf pour un
+// compte déjà affecté à ce parcours.
 export async function parcoursProposes(parcoursActuel?: string | null): Promise<string[]> {
-  const cg2p = await cg2pEstActif();
-  return tousLesCodesParcours().filter((p) => p !== "CG2P" || cg2p || p === parcoursActuel);
+  const masques = await parcoursMasques();
+  return tousLesCodesParcours().filter((p) => !masques.includes(p) || p === parcoursActuel);
 }
 
 async function pnParAnneeAvec(pool: Pool): Promise<Record<1 | 2 | 3, string>> {

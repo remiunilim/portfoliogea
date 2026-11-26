@@ -7,7 +7,7 @@ import {
   appliquerChangementsGroupes,
   changerActivation,
   creerUtilisateur,
-  definirCG2PActif,
+  definirParcoursMasque,
   definirEnvoiMailsActif,
   definirPreferenceCourriel,
   definirReferent,
@@ -640,10 +640,12 @@ export async function affecterReferent(formData: FormData) {
   refresh();
 }
 
-export async function definirCG2PActifAction(formData: FormData) {
+export async function definirParcoursActifAction(formData: FormData) {
   const u = await utilisateurCourant();
   if (!estAdmin(u)) return;
-  await definirCG2PActif(formData.get("actif") === "1");
+  const code = String(formData.get("parcours") ?? "");
+  if (!tousLesCodesParcours().includes(code)) return;
+  await definirParcoursMasque(code, formData.get("actif") !== "1");
   refresh();
 }
 
