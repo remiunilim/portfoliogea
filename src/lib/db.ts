@@ -1,11 +1,12 @@
 import mysql, { type Pool, type PoolConnection } from "mysql2/promise";
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { genererPdfDemo } from "./pdf-demo";
 import { lienAbsolu } from "./url-publique";
 import { PN_2022 } from "./pn-2022";
 import { PARCOURS_PAR_DEFAUT, type Referentiel } from "./referentiel";
+import type { AnnuaireErp } from "./liaison-erp";
 
 // Stockage : MariaDB (connexion ci-dessous) pour les données, un dossier local pour les PDF déposés.
 export const DOSSIER_DONNEES = path.join(process.cwd(), "data");
@@ -372,6 +373,8 @@ async function creerSchema(pool: Pool) {
   await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS referentiel VARCHAR(20)");
   await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS evaluateur TINYINT NOT NULL DEFAULT 0");
   await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS evaluateur_id VARCHAR(64)");
+  // Compte tenu par l'ERP GEA (src/lib/liaison-erp.ts) : mis à jour à chaque synchronisation, désactivé s'il en disparaît.
+  await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS source_erp TINYINT NOT NULL DEFAULT 0");
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS acs TEXT");
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS date_realisation VARCHAR(10)");
   await pool.query("ALTER TABLE evaluations ADD COLUMN IF NOT EXISTS grille TEXT");
@@ -2387,4 +2390,121 @@ export async function importerToutesLesDonnees(
   await initialiserReferentiels(pool);
 
   return rapport;
+}
+
+// ---------- Liaison avec l'ERP GEA (src/lib/liaison-erp.ts) ----------
+
+// Annuaire envoyé par l'ERP : crée ou met à jour les comptes (retrouvés par adresse mail), désactive les comptes venus de
+// l'ERP qui n'y sont plus (données conservées). Le rôle d'un compte existant n'est jamais changé (un administrateur le
+// reste ; une adresse déjà prise par un compte d'un autre rôle est ignorée). Sans référent dans l'ERP, l'étudiant·e garde
+// celui de Folio ; sans parcours (BUT1, tronc commun), le sien.
+// Démonstration : un·e étudiant·e de l'ERP absent·e de Folio reprend d'abord le compte d'un·e étudiant·e fictif·ve de
+// même année (et même parcours après le BUT1) : ses traces, notes et évaluations passent ainsi à un·e étudiant·e de l'ERP.
+export async function appliquerAnnuaireErp(a: AnnuaireErp): Promise<{ crees: number; modifies: number; desactives: number; repris: number }> {
+  const pool = await obtenirPool();
+  const bilan = { crees: 0, modifies: 0, desactives: 0, repris: 0 };
+  const [lignes] = await pool.query("SELECT id, LOWER(email) AS email, role, actif, nom, prenom, annee_but, groupe, parcours, referent_id, referentiel, source_erp FROM utilisateurs");
+  const comptes = lignes as (Pick<Utilisateur, "id" | "email" | "role" | "actif" | "nom" | "prenom" | "annee_but" | "groupe" | "parcours" | "referent_id" | "referentiel"> & { source_erp: number })[];
+  const parEmail = new Map(comptes.map((c) => [c.email, c]));
+  const vus = new Set<string>();
+  const pn = await pnParAnneeAvec(pool);
+
+  // 1. Enseignants.
+  for (const e of a.enseignants) {
+    const c = parEmail.get(e.email);
+    if (c) {
+      if (c.role === "etudiant") continue;
+      vus.add(c.id);
+      if (c.nom !== e.nom || c.prenom !== e.prenom || !c.actif || !c.source_erp) {
+        await pool.query("UPDATE utilisateurs SET nom = ?, prenom = ?, actif = 1, source_erp = 1 WHERE id = ?", [e.nom, e.prenom, c.id]);
+        bilan.modifies++;
+      }
+    } else {
+      const id = `ens-${randomUUID().slice(0, 8)}`;
+      await pool.query("INSERT INTO utilisateurs (id, nom, prenom, email, role, pref_courriel, source_erp) VALUES (?, ?, ?, ?, 'enseignant', 'aucun', 1)", [id, e.nom, e.prenom, e.email]);
+      parEmail.set(e.email, { id, email: e.email, role: "enseignant", actif: 1, nom: e.nom, prenom: e.prenom, annee_but: null, groupe: null, parcours: null, referent_id: null, referentiel: null, source_erp: 1 });
+      vus.add(id);
+      bilan.crees++;
+    }
+  }
+
+  // 2. Étudiant·e·s.
+  const fictifs = modeDemo() ? comptes.filter((c) => c.role === "etudiant" && !c.source_erp && /exemple\.fr$/.test(c.email)) : [];
+  for (const e of a.etudiants) {
+    let c = parEmail.get(e.email);
+    if (c && c.role !== "etudiant") continue;
+    if (!c) {
+      const i = fictifs.findIndex((f) => f.annee_but === e.annee && (e.annee === 1 || !e.parcours || f.parcours === e.parcours));
+      if (i >= 0) {
+        c = fictifs.splice(i, 1)[0];
+        parEmail.delete(c.email);
+        parEmail.set(e.email, c);
+        bilan.repris++;
+      }
+    }
+    const referent = e.referent ? parEmail.get(e.referent) : undefined;
+    const referentId = referent && referent.role !== "etudiant" ? referent.id : (c?.referent_id ?? null);
+    const parcours = e.parcours || c?.parcours || PARCOURS_PAR_DEFAUT;
+    const referentiel = referentielExiste(e.referentiel) ? e.referentiel : (c?.referentiel ?? pn[e.annee as 1 | 2 | 3]);
+    if (c) {
+      vus.add(c.id);
+      const change =
+        c.email !== e.email || c.nom !== e.nom || c.prenom !== e.prenom || c.annee_but !== e.annee || c.groupe !== e.groupe || c.parcours !== parcours ||
+        c.referent_id !== referentId || c.referentiel !== referentiel || !c.actif || !c.source_erp;
+      if (change) {
+        await pool.query(
+          "UPDATE utilisateurs SET email = ?, nom = ?, prenom = ?, annee_but = ?, groupe = ?, parcours = ?, referent_id = ?, referentiel = ?, actif = 1, source_erp = 1 WHERE id = ?",
+          [e.email, e.nom, e.prenom, e.annee, e.groupe, parcours, referentId, referentiel, c.id],
+        );
+        bilan.modifies++;
+      }
+    } else {
+      const id = `etu-${randomUUID().slice(0, 8)}`;
+      await pool.query(
+        `INSERT INTO utilisateurs (id, nom, prenom, email, role, annee_but, groupe, parcours, referent_id, pref_courriel, referentiel, source_erp)
+         VALUES (?, ?, ?, ?, 'etudiant', ?, ?, ?, ?, 'immediat', ?, 1)`,
+        [id, e.nom, e.prenom, e.email, e.annee, e.groupe, parcours, referentId, referentiel],
+      );
+      vus.add(id);
+      bilan.crees++;
+    }
+  }
+
+  // 3. Comptes venus de l'ERP qui n'y sont plus : désactivés (un enseignant désactivé n'est plus référent).
+  for (const c of comptes)
+    if (c.source_erp && c.actif && !vus.has(c.id)) {
+      await pool.query("UPDATE utilisateurs SET actif = 0 WHERE id = ?", [c.id]);
+      if (c.role !== "etudiant") await pool.query("UPDATE utilisateurs SET referent_id = NULL WHERE referent_id = ?", [c.id]);
+      bilan.desactives++;
+    }
+  return bilan;
+}
+
+// Notes publiées du portfolio (une par étudiant·e, année et compétence), pour l'ERP.
+export async function notesPortfolioPubliees(): Promise<{ email: string; annee: number; competence: string; note: number }[]> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query(
+    `SELECT LOWER(u.email) AS email, e.annee, e.competence, e.note_publiee AS note FROM evaluations e JOIN utilisateurs u ON u.id = e.etudiant_id
+     WHERE u.role = 'etudiant' AND e.note_publiee IS NOT NULL ORDER BY u.email, e.annee, e.competence`,
+  );
+  return lignes as { email: string; annee: number; competence: string; note: number }[];
+}
+
+// Jeton de passage depuis l'ERP : à usage unique (son numéro est retenu dans jetons_connexion, déjà marqué utilisé).
+export async function consommerJetonErp(numero: string): Promise<boolean> {
+  const pool = await obtenirPool();
+  const hache = createHash("sha256").update(`erp:${numero}`).digest("hex");
+  const quand = maintenant();
+  const [r] = await pool.query("INSERT IGNORE INTO jetons_connexion (jeton_hache, email, cree_le, expire_le, utilise_le) VALUES (?, '', ?, ?, ?)", [hache, quand, quand, quand]);
+  return (r as { affectedRows: number }).affectedRows === 1;
+}
+
+// Compte d'arrivée depuis l'ERP : celui de l'adresse (actif), sinon en démonstration le premier administrateur actif.
+export async function compteArriveeErp(email: string, admin: boolean): Promise<Utilisateur | undefined> {
+  const u = email ? await getUtilisateurParEmail(email) : undefined;
+  if (u?.actif) return u;
+  if (!admin || !modeDemo()) return undefined;
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query("SELECT * FROM utilisateurs WHERE role = 'admin' AND actif = 1 ORDER BY id LIMIT 1");
+  return (lignes as Utilisateur[])[0];
 }

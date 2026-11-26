@@ -4,6 +4,7 @@ import { BoutonTheme } from "./BoutonTheme";
 import { COOKIE_THEME, lireTheme } from "@/lib/theme";
 import { seDeconnecter } from "@/app/actions";
 import { compterNotificationsNonLues, type Utilisateur } from "@/lib/db";
+import { erpConfigure, erpUrlPublique } from "@/lib/liaison-erp";
 
 const LIBELLE_ROLE = { etudiant: "Étudiant·e", enseignant: "Enseignant·e", admin: "Enseignant·e administrateur" };
 
@@ -35,6 +36,12 @@ export async function EnTete({ utilisateur }: { utilisateur: Utilisateur }) {
               <Link href="/admin/referentiels" className="rounded px-3 py-1.5 hover:bg-primary-soft">
                 Référentiels et grilles
               </Link>
+            )}
+            {/* ERP GEA sur le même compte, sans se reconnecter (route, pas de préchargement). */}
+            {erpConfigure() && erpUrlPublique() && (
+              <a href="/api/erp/vers-erp" className="rounded px-3 py-1.5 hover:bg-primary-soft" title="Ouvrir l'ERP GEA (gestion des enseignements) sur le même compte">
+                ↗ ERP GEA
+              </a>
             )}
           </nav>
         )}
