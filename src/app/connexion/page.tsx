@@ -58,7 +58,7 @@ export default async function Connexion(props: PageProps<"/connexion">) {
             comptes={etudiants.map((u) => ({
               id: u.id,
               nom: `${u.prenom} ${u.nom}`,
-              detail: `BUT${u.annee_but ?? "?"}${LIBELLE_PARCOURS(u.annee_but && u.annee_but >= 2 ? u.parcours : null)}`,
+              detail: `BUT${u.annee_but ?? "?"}${LIBELLE_PARCOURS(u.annee_but && u.annee_but >= 2 ? u.parcours : null)}${u.evaluateur ? " · étudiant·e évaluateur·rice" : ""}`,
             }))}
           />
         </form>
