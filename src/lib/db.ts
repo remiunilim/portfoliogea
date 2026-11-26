@@ -1521,6 +1521,44 @@ async function enregistrerReferentielAvec(pool: Pool, ref: Referentiel) {
   cacheReferentiels().set(ref.code, ref);
 }
 
+// Répercute la modification d'une compétence sur les dépôts des étudiant·e·s qui suivent cette
+// version (et ce parcours, pour une compétence de parcours) : changement de code (dépôts,
+// argumentaires, traces, évaluations, commentaires, journal) et nouvelle numérotation des AC cochés
+// sur les traces (`acs` : ancien code AC → nouveau code, null = AC retiré). Renvoie le nombre de
+// traces dont les AC ont changé.
+export async function repercuterModifCompetence(m: {
+  referentiel: string;
+  parcours: string | null;
+  ancienCode: string;
+  nouveauCode: string;
+  acs: Map<string, string | null>;
+}): Promise<number> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query(
+    `SELECT id FROM utilisateurs WHERE role = 'etudiant' AND referentiel = ?${m.parcours ? " AND parcours = ?" : ""}`,
+    m.parcours ? [m.referentiel, m.parcours] : [m.referentiel],
+  );
+  const ids = (lignes as { id: string }[]).map((l) => l.id);
+  if (ids.length === 0) return 0;
+  if (m.ancienCode !== m.nouveauCode) {
+    for (const table of ["depots", "argumentaires", "traces", "evaluations", "evaluations_pairs", "journal"]) {
+      await pool.query(`UPDATE IGNORE ${table} SET competence = ? WHERE competence = ? AND etudiant_id IN (?)`, [m.nouveauCode, m.ancienCode, ids]);
+    }
+    await pool.query("UPDATE commentaires SET section = ? WHERE section = ? AND etudiant_id IN (?)", [m.nouveauCode, m.ancienCode, ids]);
+  }
+  if (![...m.acs].some(([ancien, nouveau]) => ancien !== nouveau)) return 0;
+  const [traces] = await pool.query("SELECT id, acs FROM traces WHERE competence = ? AND acs IS NOT NULL AND etudiant_id IN (?)", [m.nouveauCode, ids]);
+  let modifiees = 0;
+  for (const t of traces as { id: string; acs: string }[]) {
+    const avant = [...acsDeTrace(t)].sort();
+    const apres = [...new Set(avant.map((c) => (m.acs.has(c) ? m.acs.get(c)! : c)).filter((c): c is string => !!c))].sort();
+    if (apres.join() === avant.join()) continue;
+    await pool.query("UPDATE traces SET acs = ? WHERE id = ?", [JSON.stringify(apres), t.id]);
+    modifiees++;
+  }
+  return modifiees;
+}
+
 // Supprime une version qu'aucun·e étudiant·e ne suit (renvoie false sinon).
 export async function supprimerReferentiel(code: string): Promise<boolean> {
   const pool = await obtenirPool();
@@ -2093,6 +2131,9 @@ export type DonneesTransfert = {
   rendez_vous: RendezVous[];
   journal: Omit<EntreeJournal, "id">[];
   commentaires?: Omit<Commentaire, "id" | "auteur_nom">[];
+  // Ajoutés avec les référentiels par PN (absents des exports plus anciens).
+  referentiels?: { code: string; libelle: string; contenu: string; maj_le: string }[];
+  evaluations_pairs?: EvaluationPair[];
 };
 
 export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
@@ -2102,7 +2143,7 @@ export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
     version: 1,
     exporte_le: maintenant(),
     utilisateurs: await requete<Utilisateur>(
-      "SELECT id, nom, prenom, email, role, annee_but, groupe, parcours, referent_id, actif, pref_courriel, referentiel FROM utilisateurs",
+      "SELECT id, nom, prenom, email, role, annee_but, groupe, parcours, referent_id, actif, pref_courriel, referentiel, evaluateur, evaluateur_id FROM utilisateurs",
     ),
     presentations: await requete("SELECT etudiant_id, texte, projet_pro, maj_le, publie_le FROM presentations"),
     depots: await requete("SELECT etudiant_id, annee, competence, publie_le FROM depots"),
@@ -2118,6 +2159,10 @@ export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
     ),
     journal: await requete("SELECT etudiant_id, acteur_id, annee, competence, type, detail, cree_le FROM journal"),
     commentaires: await requete("SELECT etudiant_id, annee, section, auteur_id, texte, cree_le, lu_le FROM commentaires"),
+    referentiels: await requete("SELECT code, libelle, contenu, maj_le FROM referentiels"),
+    evaluations_pairs: await requete<EvaluationPair>(
+      "SELECT etudiant_id, annee, competence, evaluateur_id, niveau, commentaire, grille, maj_le FROM evaluations_pairs",
+    ),
   };
 }
 
@@ -2142,6 +2187,12 @@ export async function importerToutesLesDonnees(
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    // 0) Référentiels : une version absente de la destination est ajoutée ; une version déjà
+    // présente (même code) n'est jamais écrasée.
+    for (const r of donnees.referentiels ?? []) {
+      await conn.query("INSERT IGNORE INTO referentiels (code, libelle, contenu, maj_le) VALUES (?, ?, ?, ?)", [r.code, r.libelle, r.contenu, r.maj_le]);
+    }
 
     // 1) Résolution de tous les comptes avant toute écriture, pour que les référents (y compris
     // mutuels, ou cités avant d'apparaître dans la liste) soient toujours déjà connus ensuite.
@@ -2174,7 +2225,7 @@ export async function importerToutesLesDonnees(
           u.referent_id ? (remap.get(u.referent_id) ?? null) : null,
           u.actif,
           u.pref_courriel,
-          u.role === "etudiant" && u.referentiel && referentielExiste(u.referentiel) ? u.referentiel : null,
+          u.role === "etudiant" && u.referentiel && (referentielExiste(u.referentiel) || (donnees.referentiels ?? []).some((r) => r.code === u.referentiel)) ? u.referentiel : null,
         ],
       );
       rapport.comptesCrees++;
@@ -2254,6 +2305,30 @@ export async function importerToutesLesDonnees(
       );
     }
 
+    // Étudiant·e·s évaluateur·rice·s et portfolios qui leur sont confiés (comptes créés par cet import).
+    for (const u of donnees.utilisateurs) {
+      if (u.role !== "etudiant" || (!u.evaluateur && !u.evaluateur_id)) continue;
+      const evaluateurId = u.evaluateur_id ? (remap.get(u.evaluateur_id) ?? null) : null;
+      await conn.query("UPDATE utilisateurs SET evaluateur = GREATEST(evaluateur, ?), evaluateur_id = COALESCE(evaluateur_id, ?) WHERE id = ?", [
+        u.evaluateur ? 1 : 0,
+        evaluateurId,
+        remap.get(u.id),
+      ]);
+    }
+
+    for (const p of donnees.evaluations_pairs ?? []) {
+      const etudiantId = remap.get(p.etudiant_id);
+      const evaluateurId = remap.get(p.evaluateur_id);
+      if (!etudiantId || !evaluateurId) continue;
+      await conn.query(
+        `INSERT INTO evaluations_pairs (etudiant_id, annee, competence, evaluateur_id, niveau, commentaire, grille, maj_le)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE evaluateur_id = VALUES(evaluateur_id), niveau = VALUES(niveau), commentaire = VALUES(commentaire),
+           grille = VALUES(grille), maj_le = VALUES(maj_le)`,
+        [etudiantId, p.annee, p.competence, evaluateurId, p.niveau, p.commentaire, p.grille, p.maj_le],
+      );
+    }
+
     for (const c of donnees.commentaires ?? []) {
       const etudiantId = remap.get(c.etudiant_id);
       if (!etudiantId) continue;
@@ -2307,8 +2382,9 @@ export async function importerToutesLesDonnees(
 
   // Fichiers écrits une fois la transaction validée (pas de fichier orphelin si elle échoue).
   for (const t of nouvellesTraces) fs.writeFileSync(cheminFichier(t.id), t.contenu);
-  // Comptes importés d'une instance plus ancienne (sans référentiel) : version de leur année.
-  await completerReferentielsManquants(pool);
+  // Référentiels ajoutés : rechargés dans le cache. Comptes importés d'une instance plus ancienne
+  // (sans référentiel) : version de leur année.
+  await initialiserReferentiels(pool);
 
   return rapport;
 }

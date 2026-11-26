@@ -48,9 +48,9 @@ export default async function ParametrageReferentiel(props: PageProps<"/admin/re
 
         {nbEtudiants > 0 && (
           <p className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Des étudiant·e·s suivent cette version : corriger un intitulé ou ajouter une grille est sans risque, mais changer le code d&apos;une
-            compétence, retirer une compétence ou réordonner les AC modifie ce qu&apos;ils et elles ont déjà déposé (les AC cochés sont repérés par
-            leur numéro). Pour un nouveau programme, créez plutôt une nouvelle version.
+            Des étudiant·e·s suivent cette version. Leurs dépôts suivent vos modifications : un code de compétence renommé est reporté sur
+            leurs dépôts, et les AC cochés sur leurs traces suivent les AC déplacés ou reformulés. Un AC supprimé est décoché ; retirer une
+            compétence masque les dépôts faits dessus. Pour un nouveau programme, créez plutôt une nouvelle version.
           </p>
         )}
 

@@ -17,6 +17,7 @@ import {
   getTraces,
   getUtilisateur,
   getEvaluationsPairs,
+  acsDeTrace,
   referentielDe,
 } from "@/lib/db";
 import { estEnseignant, estEvaluateurPair, peutConsulter, peutModifier, suitEtudiant, utilisateurCourant } from "@/lib/session";
@@ -88,6 +89,8 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
     return !!modif && (!derniereVisite || modif > derniereVisite);
   };
   // Sections où l'étudiant·e a un commentaire non lu : une bulle rouge sur l'onglet correspondant.
+  // Traces déposées avant l'obligation des AC et de la date : l'étudiant·e est invité·e à les compléter.
+  const tracesACompleter = donnees.traces.filter((t) => acsDeTrace(t).length === 0 || !t.date_realisation);
   const commentaireNonLu = (a: number, section: string) =>
     !droits.externe && donnees.commentaires.some((c) => c.annee === a && c.section === section && !c.lu_le);
   const lien = (params: { annee?: number; onglet?: string }) =>
@@ -157,6 +160,26 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
             })}
           </div>
         </div>
+
+        {!droits.externe && tracesACompleter.length > 0 && (
+          <div className="no-print mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <strong>
+              {tracesACompleter.length} trace{tracesACompleter.length > 1 ? "s" : ""} à compléter
+            </strong>{" "}
+            : indiquez les apprentissages critiques couverts et la date de réalisation (bouton « Modifier / remplacer » sous la trace).{" "}
+            {[...new Set(tracesACompleter.map((t) => `${t.annee}-${t.competence}`))].map((cle, i) => {
+              const [a, code] = cle.split("-");
+              return (
+                <span key={cle}>
+                  {i > 0 && " · "}
+                  <Link href={lien({ annee: Number(a), onglet: code })} className="font-medium underline">
+                    {code} BUT{a}
+                  </Link>
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {peutModifier(u, etudiantId) && annee < anneeMax && competenceActive && (
           <div className="no-print mb-4 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900">

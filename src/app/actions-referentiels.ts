@@ -8,9 +8,10 @@ import {
   enregistrerReferentiel,
   referentielDe,
   referentielExiste,
+  repercuterModifCompetence,
   supprimerReferentiel,
 } from "@/lib/db";
-import { ANNEES, type Competence, type CritereGrille, type Referentiel } from "@/lib/referentiel";
+import { acDeLAnnee, ANNEES, type Competence, type CritereGrille, type Referentiel } from "@/lib/referentiel";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
 import type { EtatFormulaire } from "./actions";
 
@@ -24,6 +25,24 @@ const lignes = (f: FormData, cle: string) =>
     .map((l) => l.replace(/^\s*[-•*]\s*/, "").trim())
     .filter(Boolean);
 const CODE_VALIDE = /^[A-Za-z0-9_-]{1,20}$/;
+
+// Correspondance des AC entre l'ancienne et la nouvelle version d'une compétence, année par année :
+// un AC garde son texte → il suit sa nouvelle place ; un AC reformulé (même nombre d'AC, texte
+// introuvable ailleurs) garde sa place ; sinon il est considéré comme retiré.
+function correspondanceAc(ancienne: Competence, nouvelle: Competence): Map<string, string | null> {
+  const m = new Map<string, string | null>();
+  for (const a of ANNEES) {
+    const avant = acDeLAnnee(ancienne, a);
+    const apres = acDeLAnnee(nouvelle, a);
+    avant.forEach((ac, i) => {
+      const j = apres.findIndex((x) => x.libelle === ac.libelle);
+      if (j >= 0) m.set(ac.code, apres[j].code);
+      else if (apres.length === avant.length && apres[i] && !avant.some((x) => x.libelle === apres[i].libelle)) m.set(ac.code, apres[i].code);
+      else m.set(ac.code, null);
+    });
+  }
+  return m;
+}
 
 async function exigerAdmin() {
   return estAdmin(await utilisateurCourant());
@@ -97,12 +116,31 @@ export async function enregistrerCompetenceAction(_: EtatFormulaire, f: FormData
     ...(grille.length ? { grille } : {}),
   };
   const index = liste.findIndex((c) => c.code === ancienCode);
-  if (ancienCode && index >= 0) liste[index] = competence;
+  const ancienne = ancienCode && index >= 0 ? liste[index] : undefined;
+  if (ancienne) liste[index] = competence;
   else liste.push(competence);
   liste.sort((a, b) => a.code.localeCompare(b.code, "fr", { numeric: true }));
   await enregistrerReferentiel(ref);
+  // Les dépôts déjà faits suivent la modification (code de la compétence, numéros des AC cochés).
+  let tracesMaj = 0;
+  if (ancienne) {
+    tracesMaj = await repercuterModifCompetence({
+      referentiel: ref.code,
+      parcours: section === "tronc" ? null : section,
+      ancienCode,
+      nouveauCode: code,
+      acs: correspondanceAc(ancienne, competence),
+    });
+  }
   refresh();
-  return { ok: true, message: ancienCode ? "Compétence enregistrée." : `Compétence ${code} ajoutée.` };
+  const suivi = [
+    ancienne && ancienCode !== code ? `dépôts existants renommés en ${code}` : "",
+    tracesMaj ? `AC cochés mis à jour sur ${tracesMaj} trace${tracesMaj > 1 ? "s" : ""}` : "",
+  ].filter(Boolean);
+  return {
+    ok: true,
+    message: ancienne ? `Compétence enregistrée${suivi.length ? ` (${suivi.join(", ")})` : ""}.` : `Compétence ${code} ajoutée.`,
+  };
 }
 
 export async function supprimerCompetenceAction(f: FormData) {
