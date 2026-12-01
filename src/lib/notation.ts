@@ -405,24 +405,9 @@ const RAPPORT: Epreuve = {
   malus: [],
 };
 
-// BUT1 : la formule appliquée jusqu'ici (10 % / 20 % / 70 %), sans grille, à ajuster par l'administrateur.
-const EVALUATION_COMPETENCE: Epreuve = {
-  id: "competence",
-  type: "competence",
-  libelle: "Évaluation de la compétence",
-  poids: 70,
-  periode: "",
-  consignes: "",
-  criteres: [],
-  malus: [],
-};
-
 export const NOTATION_PAR_DEFAUT: Notation = {
-  1: [
-    { ...rdv1(10), libelle: "1er rendez-vous de suivi", periode: "", consignes: "", criteres: [], malus: [] },
-    { ...rdv2(20), libelle: "2e rendez-vous de suivi", periode: "", consignes: "", criteres: [], malus: [] },
-    EVALUATION_COMPETENCE,
-  ],
+  // BUT1 : même barème que BUT2 (choix de l'équipe, 01/12/2026).
+  1: [rdv1(15), rdv2(20), CLASSEUR, ORAL],
   2: [rdv1(15), rdv2(20), CLASSEUR, ORAL],
   3: [rdv1(20), rdv2(20), RAPPORT],
 };

@@ -27,7 +27,7 @@ export default async function Notation() {
         <p className="mb-6 max-w-3xl text-xs text-muted">
           {reglage
             ? `Réglages enregistrés le ${dateCourte(reglage.maj_le)}${auteur ? ` par ${auteur.prenom} ${auteur.nom}` : ""}.`
-            : "Barème par défaut en vigueur (guide enseignants : annexes A à E ; en BUT1, l'ancienne formule 10 % / 20 % / 70 %)."}{" "}
+            : "Barème par défaut en vigueur (guide enseignants : annexes A à E ; BUT1 aligné sur BUT2)."}{" "}
           Les notes déjà saisies sont conservées quand vous modifiez les réglages : seules les notes finales sont recalculées.
         </p>
         <EditeurNotation initiale={notationCourante()} parDefaut={!reglage} />
