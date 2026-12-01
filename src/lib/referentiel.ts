@@ -101,29 +101,6 @@ export function totalPointsGrille(grille: CritereGrille[] | undefined): number {
   return (grille ?? []).reduce((s, c) => s + c.points, 0);
 }
 
-// Points saisis pour chaque critère (null = pas encore renseigné), stockés en JSON.
-export function lirePointsGrille(json: string | null | undefined, grille: CritereGrille[] | undefined): (number | null)[] {
-  let valeurs: unknown = [];
-  try {
-    valeurs = json ? JSON.parse(json) : [];
-  } catch {
-    valeurs = [];
-  }
-  return (grille ?? []).map((_, i) => {
-    const v = Array.isArray(valeurs) ? valeurs[i] : null;
-    return typeof v === "number" && Number.isFinite(v) ? v : null;
-  });
-}
-
-// Note sur 20 proposée par la grille, quand tous les critères sont renseignés.
-export function noteProposeeGrille(points: (number | null)[], grille: CritereGrille[] | undefined): number | null {
-  const total = totalPointsGrille(grille);
-  if (!grille?.length || total <= 0 || points.some((p) => p === null)) return null;
-  const somme = points.reduce<number>((s, p) => s + (p ?? 0), 0);
-  return Math.round((somme / total) * NOTE_MAX * 100) / 100;
-}
-
-
 // Échelle d'évaluation du PAÉ (niveau + note facultative + commentaire, par compétence et par année).
 export const NIVEAUX_EVALUATION = [
   { code: "non_evalue", libelle: "Non évalué" },
@@ -147,25 +124,7 @@ export function formatNote(note: number | null | undefined): string {
   return `${String(note).replace(".", ",")}/${NOTE_MAX}`;
 }
 
-// Deux rendez-vous de suivi par année, chacun noté sur 20. La note finale de chaque compétence
-// combine les deux rendez-vous et la note de la compétence :
-//   note finale = 10 % × RDV 1 + 20 % × RDV 2 + 70 % × note de la compétence
-export const RENDEZ_VOUS = [
-  { numero: 1, libelle: "1er rendez-vous de suivi", poids: 0.1 },
-  { numero: 2, libelle: "2e rendez-vous de suivi", poids: 0.2 },
-] as const;
-export const POIDS_COMPETENCE = 1 - RENDEZ_VOUS.reduce((s, r) => s + r.poids, 0);
-
-export function pourcentage(poids: number) {
-  return `${Math.round(poids * 100)} %`;
-}
-
-// Renvoie null tant qu'une des trois notes manque.
-export function noteFinale(noteCompetence: number | null | undefined, rdv1: number | null | undefined, rdv2: number | null | undefined): number | null {
-  if ([noteCompetence, rdv1, rdv2].some((n) => n === null || n === undefined)) return null;
-  const total = RENDEZ_VOUS[0].poids * rdv1! + RENDEZ_VOUS[1].poids * rdv2! + POIDS_COMPETENCE * noteCompetence!;
-  return Math.round(total * 100) / 100;
-}
+// Épreuves, poids et note finale : voir notation.ts (paramétrables par l'administrateur).
 
 // « 12,5 », « 12.5 », « 12,5/20 » → 12.5 ; vide → null ; hors bornes → undefined (erreur).
 export function lireNote(saisie: string): number | null | undefined {

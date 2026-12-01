@@ -37,6 +37,11 @@ export async function EnTete({ utilisateur }: { utilisateur: Utilisateur }) {
                 Référentiels et grilles
               </Link>
             )}
+            {utilisateur.role === "admin" && (
+              <Link href="/admin/notation" className="rounded px-3 py-1.5 hover:bg-primary-soft">
+                Notation
+              </Link>
+            )}
             {/* ERP GEA sur le même compte, sans se reconnecter (route, pas de préchargement). */}
             {erpConfigure() && erpUrlPublique() && (
               <a href="/api/erp/vers-erp" className="rounded px-3 py-1.5 hover:bg-primary-soft" title="Ouvrir l'ERP GEA (gestion des enseignements) sur le même compte">

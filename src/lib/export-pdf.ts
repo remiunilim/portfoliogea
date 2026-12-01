@@ -6,6 +6,9 @@ import {
   getDepots,
   getEvaluations,
   getRendezVous,
+  getNotesEpreuves,
+  notationCourante,
+  notesDeLAnnee,
   getPresentation,
   getTraces,
   getUtilisateur,
@@ -19,13 +22,10 @@ import {
   competencesDeLAnnee,
   formatNote,
   libelleEvaluation,
-  noteFinale,
   infosParcours,
-  POIDS_COMPETENCE,
-  pourcentage,
-  RENDEZ_VOUS,
   type AnneeBUT,
 } from "./referentiel";
+import { epreuveCompetence, epreuvesAnnuelles, epreuvesDe, formatPoids, formuleNoteFinale, libelleCourt, numeroRdv } from "./notation";
 
 // Assemble le portfolio complet en un seul PDF : couverture, sommaire, présentation,
 // puis pour chaque année et chaque compétence l'argumentaire suivi des traces PDF déposées.
@@ -173,12 +173,10 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
   const traces = await getTraces(etudiant.id);
   const evaluations = await getEvaluations(etudiant.id);
   const rendezVous = await getRendezVous(etudiant.id);
+  const notesEpreuves = await getNotesEpreuves(etudiant.id);
+  const donneesNotes = { evaluations, rendezVous, notesEpreuves };
   const depotsPublies = depotsPublieSet(await getDepots(etudiant.id));
   const presentationVisible = !pourReferent || !!presentation?.publie_le;
-  const rdvPublie = (annee: number, numero: number) => {
-    const rv = rendezVous.find((x) => x.annee === annee && x.numero === numero);
-    return rv?.publie_le ? rv.note_publiee : null;
-  };
   const dateExport = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long" }).format(new Date());
   const dateCourte = (iso: string) => new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium" }).format(new Date(iso));
 
@@ -256,10 +254,11 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
       r.titreSection("Évaluation", couleur);
       if (ev?.publiee_le && ev.niveau_publie) {
         const noteComp = ev.note_publiee;
-        r.texte(`${libelleEvaluation(ev.niveau_publie)}${noteComp !== null ? ` · ${formatNote(noteComp)}` : ""}`, { taille: 12, police: "grasse" });
-        const finale = noteFinale(noteComp, rdvPublie(annee, 1), rdvPublie(annee, 2));
+        const epComp = epreuveCompetence(epreuvesDe(notationCourante(), annee));
+        r.texte(`${libelleEvaluation(ev.niveau_publie)}${noteComp !== null ? ` · ${epComp ? `${epComp.libelle} : ` : ""}${formatNote(noteComp)}` : ""}`, { taille: 12, police: "grasse" });
+        const finale = notesDeLAnnee(donneesNotes, annee, true).finale(c.code);
         if (finale !== null) {
-          r.texte(`Note finale de la compétence : ${formatNote(finale)} (avec les rendez-vous de suivi)`, { taille: 10, police: "grasse", couleur });
+          r.texte(`Note finale de la compétence : ${formatNote(finale)} (toutes épreuves de l'année)`, { taille: 10, police: "grasse", couleur });
         }
         if (ev.commentaire_publie) r.texte(ev.commentaire_publie);
         r.texte(`Publiée le ${dateCourte(ev.publiee_le)}`, { taille: 8.5, couleur: COULEURS.discret });
@@ -315,50 +314,56 @@ export async function genererPortfolioPdf(etudiant: Utilisateur, pourReferent = 
       }
     }
 
-    // ---- Rendez-vous de suivi et notes finales de l'année (notes publiées uniquement) ----
-    const pageNotes = r.nouvellePage();
-    sommaire.push({ titre: `Rendez-vous de suivi et notes finales · BUT${annee}`, niveau: 1, page: pageNotes });
-    r.texte(`Rendez-vous de suivi et notes finales · BUT${annee}`, { taille: 18, police: "grasse" });
-    r.espace(6);
-    for (const def of RENDEZ_VOUS) {
-      const rv = rendezVous.find((x) => x.annee === annee && x.numero === def.numero);
-      r.titreSection(`${def.libelle} (${pourcentage(def.poids)} de chaque note finale)`);
-      if (rv?.publie_le && rv.note_publiee !== null) {
-        r.texte(`${formatNote(rv.note_publiee)}${rv.date_rdv ? ` · rendez-vous du ${dateCourte(rv.date_rdv)}` : ""}`, { taille: 12, police: "grasse" });
-        if (rv.commentaire_publie) r.texte(rv.commentaire_publie);
-      } else {
-        r.texte("Pas encore de note publiée.", { police: "italique", couleur: COULEURS.discret });
+    // ---- Épreuves et notes finales de l'année (notes publiées uniquement), selon la notation ----
+    const { epreuves, noteAnnuelle, noteCompetence, finale } = notesDeLAnnee(donneesNotes, annee, true);
+    if (epreuves.length) {
+      const pageNotes = r.nouvellePage();
+      sommaire.push({ titre: `Notes de l'année et notes finales · BUT${annee}`, niveau: 1, page: pageNotes });
+      r.texte(`Notes de l'année et notes finales · BUT${annee}`, { taille: 18, police: "grasse" });
+      r.espace(6);
+      for (const e of epreuvesAnnuelles(epreuves)) {
+        const ligne =
+          e.type === "rdv"
+            ? rendezVous.find((x) => x.annee === annee && x.numero === numeroRdv(epreuves, e))
+            : notesEpreuves.find((x) => x.annee === annee && x.epreuve === e.id);
+        r.titreSection(`${e.libelle} (${formatPoids(e.poids)} de chaque note finale)`);
+        if (ligne?.publie_le && ligne.note_publiee !== null) {
+          const date = ligne && "date_rdv" in ligne && ligne.date_rdv ? ` · rendez-vous du ${dateCourte(ligne.date_rdv)}` : "";
+          r.texte(`${formatNote(ligne.note_publiee)}${date}`, { taille: 12, police: "grasse" });
+          if (ligne.commentaire_publie) r.texte(ligne.commentaire_publie);
+        } else {
+          r.texte("Pas encore de note publiée.", { police: "italique", couleur: COULEURS.discret });
+        }
       }
-    }
-    r.titreSection("Notes finales par compétence");
-    const colonnes = [MARGE, MARGE + 190, MARGE + 300, MARGE + 380, MARGE + 450];
-    const ligneTableau = (cellules: string[], police: keyof Polices, couleur: RGB = COULEURS.texte) => {
-      r.assurer(18);
-      r.y -= 16;
-      cellules.forEach((t, i) =>
-        r.page.drawText(nettoyer(t, polices[police]), { x: colonnes[i], y: r.y + 4, size: 9.5, font: polices[police], color: couleur }),
+      r.titreSection("Notes finales par compétence");
+      // Colonnes : compétence, une par épreuve, note finale.
+      const largeurEpreuve = Math.min(80, (LARGEUR_TEXTE - 150 - 70) / epreuves.length);
+      const colonnes = [MARGE, ...epreuves.map((_, i) => MARGE + 150 + i * largeurEpreuve), MARGE + 150 + epreuves.length * largeurEpreuve];
+      const ligneTableau = (cellules: string[], police: keyof Polices, couleur: RGB = COULEURS.texte, taille = 9.5) => {
+        r.assurer(18);
+        r.y -= 16;
+        cellules.forEach((t, i) =>
+          r.page.drawText(nettoyer(t, polices[police]), { x: colonnes[i], y: r.y + 4, size: taille, font: polices[police], color: couleur, maxWidth: (colonnes[i + 1] ?? A4.largeur - MARGE) - colonnes[i] - 4 }),
+        );
+        r.page.drawLine({ start: { x: MARGE, y: r.y }, end: { x: A4.largeur - MARGE, y: r.y }, thickness: 0.4, color: COULEURS.ligne });
+      };
+      ligneTableau(
+        ["Compétence", ...epreuves.map((e) => `${e.type === "competence" ? e.libelle : libelleCourt(epreuves, e)} (${formatPoids(e.poids)})`), "Note finale"],
+        "grasse",
+        COULEURS.discret,
+        8,
       );
-      r.page.drawLine({ start: { x: MARGE, y: r.y }, end: { x: A4.largeur - MARGE, y: r.y }, thickness: 0.4, color: COULEURS.ligne });
-    };
-    ligneTableau(
-      ["Compétence", `Compétence (${pourcentage(POIDS_COMPETENCE)})`, `RDV 1 (${pourcentage(RENDEZ_VOUS[0].poids)})`, `RDV 2 (${pourcentage(RENDEZ_VOUS[1].poids)})`, "Note finale"],
-      "grasse",
-      COULEURS.discret,
-    );
-    const r1 = rdvPublie(annee, 1);
-    const r2 = rdvPublie(annee, 2);
-    for (const c of competencesDeLAnnee(ref, annee, etudiant.parcours)) {
-      const ev = evaluations.find((e) => e.annee === annee && e.competence === c.code);
-      const noteComp = ev?.publiee_le ? ev.note_publiee : null;
-      const finale = noteFinale(noteComp, r1, r2);
       const v = (n: number | null) => (n === null ? "-" : formatNote(n));
-      ligneTableau([`${c.code} ${c.nomCourt}`, v(noteComp), v(r1), v(r2), finale === null ? "en attente" : formatNote(finale)], "normale");
+      for (const c of competencesDeLAnnee(ref, annee, etudiant.parcours)) {
+        const f = finale(c.code);
+        ligneTableau(
+          [`${c.code} ${c.nomCourt}`, ...epreuves.map((e) => v(e.type === "competence" ? noteCompetence(c.code) : noteAnnuelle(e.id))), f === null ? "en attente" : formatNote(f)],
+          "normale",
+        );
+      }
+      r.espace(10);
+      r.texte(`Note finale = ${formuleNoteFinale(epreuves)}, calculée sur les notes publiées.`, { taille: 8.5, couleur: COULEURS.discret });
     }
-    r.espace(10);
-    r.texte(
-      `Note finale = ${pourcentage(RENDEZ_VOUS[0].poids)} x RDV 1 + ${pourcentage(RENDEZ_VOUS[1].poids)} x RDV 2 + ${pourcentage(POIDS_COMPETENCE)} x note de la compétence, calculée sur les notes publiées.`,
-      { taille: 8.5, couleur: COULEURS.discret },
-    );
   }
 
   // ---- Sommaire, inséré après la couverture une fois les numéros de page connus ----

@@ -5,7 +5,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { genererPdfDemo } from "./pdf-demo";
 import { lienAbsolu } from "./url-publique";
 import { PN_2022 } from "./pn-2022";
-import { PARCOURS_PAR_DEFAUT, type Referentiel } from "./referentiel";
+import { competencesDeLAnnee, estAnneeBUT, PARCOURS_PAR_DEFAUT, type Referentiel } from "./referentiel";
+import { epreuvesDe, NOTATION_PAR_DEFAUT, normaliserNotation, noteFinale, numeroRdv, verifierNotation, type Notation } from "./notation";
 import type { AnnuaireErp } from "./liaison-erp";
 
 // Stockage : MariaDB (connexion ci-dessous) pour les données, un dossier local pour les PDF déposés.
@@ -152,6 +153,7 @@ async function creerPool(): Promise<Pool> {
   // Étudiants créés avant l'ajout du parcours : seul le référentiel GEMA est configuré.
   await pool.query("UPDATE utilisateurs SET parcours = 'GEMA' WHERE role = 'etudiant' AND parcours IS NULL");
   await initialiserReferentiels(pool);
+  await chargerNotation(pool);
   await completerDemoEvaluation(pool);
 
   return pool;
@@ -349,6 +351,30 @@ async function creerSchema(pool: Pool) {
       maj_le VARCHAR(32) NOT NULL,
       PRIMARY KEY (etudiant_id, annee, competence)
     ) ENGINE=InnoDB`,
+    // Système de notation paramétré par l'administrateur (épreuves, poids, grilles par année de
+    // BUT, voir src/lib/notation.ts), en JSON. Une seule ligne (id = 1) ; absente = barème par défaut.
+    `CREATE TABLE IF NOT EXISTS notation (
+      id TINYINT PRIMARY KEY,
+      contenu LONGTEXT NOT NULL,
+      maj_le VARCHAR(32) NOT NULL,
+      maj_par VARCHAR(64)
+    ) ENGINE=InnoDB`,
+    // Notes des épreuves « uniques » de l'année (ex. classeur écrit) : une par étudiant·e, année et
+    // épreuve (identifiant de l'épreuve dans la notation), avec brouillon et version publiée.
+    `CREATE TABLE IF NOT EXISTS notes_epreuves (
+      etudiant_id VARCHAR(64) NOT NULL,
+      annee TINYINT NOT NULL,
+      epreuve VARCHAR(40) NOT NULL,
+      note DECIMAL(4,2),
+      commentaire TEXT NOT NULL,
+      grille TEXT,
+      enseignant_id VARCHAR(64) NOT NULL,
+      maj_le VARCHAR(32) NOT NULL,
+      note_publiee DECIMAL(4,2),
+      commentaire_publie TEXT,
+      publie_le VARCHAR(32),
+      PRIMARY KEY (etudiant_id, annee, epreuve)
+    ) ENGINE=InnoDB`,
     `CREATE TABLE IF NOT EXISTS jetons_connexion (
       jeton_hache VARCHAR(64) PRIMARY KEY,
       utilisateur_id VARCHAR(64) REFERENCES utilisateurs(id),
@@ -378,6 +404,8 @@ async function creerSchema(pool: Pool) {
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS acs TEXT");
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS date_realisation VARCHAR(10)");
   await pool.query("ALTER TABLE evaluations ADD COLUMN IF NOT EXISTS grille TEXT");
+  // Grille (points par critère, malus cochés) du rendez-vous, aide privée de l'enseignant·e.
+  await pool.query("ALTER TABLE rendez_vous ADD COLUMN IF NOT EXISTS grille TEXT");
 
   // Mise en place du choix brouillon/publication (voir la table « depots » ci-dessus) : les dépôts
   // et présentations déjà déposés avant cette mise à jour ont forcément déjà été vus par le
@@ -775,6 +803,7 @@ export async function enregistrerEvaluation(
 
 // Évaluations en brouillon qui ne peuvent pas être publiées faute de note.
 export async function evaluationsSansNote(etudiantId: string, annee: number): Promise<string[]> {
+  if (!evaluationParCompetenceNotee(annee)) return [];
   const pool = await obtenirPool();
   const [lignes] = await pool.query(
     "SELECT competence FROM evaluations WHERE etudiant_id = ? AND annee = ? AND niveau <> 'non_evalue' AND note IS NULL",
@@ -788,7 +817,7 @@ export async function evaluationsSansNote(etudiantId: string, annee: number): Pr
 export async function publierEvaluations(
   cible: { etudiantId: string; annee: number; competence?: string },
   publieePar: string,
-): Promise<{ competence: string; niveau: string; note: number }[]> {
+): Promise<{ competence: string; niveau: string; note: number | null }[]> {
   const conditions = ["etudiant_id = ?", "annee = ?"];
   const params: (string | number)[] = [cible.etudiantId, cible.annee];
   if (cible.competence) {
@@ -796,14 +825,15 @@ export async function publierEvaluations(
     params.push(cible.competence);
   }
   const where = conditions.join(" AND ");
-  const critereChangement =
-    "niveau <> 'non_evalue' AND note IS NOT NULL AND (NOT (niveau_publie <=> niveau) OR NOT (note_publiee <=> note) OR NOT (commentaire_publie <=> commentaire))";
+  // Sans épreuve « par compétence » cette année-là (notation), le niveau se publie sans note.
+  const sansNote = !evaluationParCompetenceNotee(cible.annee);
+  const critereChangement = `niveau <> 'non_evalue' AND ${sansNote ? "TRUE" : "note IS NOT NULL"} AND (NOT (niveau_publie <=> niveau) OR NOT (note_publiee <=> note) OR NOT (commentaire_publie <=> commentaire))`;
   const pool = await obtenirPool();
   const [avant] = await pool.query(
     `SELECT competence, niveau, note FROM evaluations WHERE ${where} AND ${critereChangement}`,
     params,
   );
-  const lignes = avant as { competence: string; niveau: string; note: number }[];
+  const lignes = avant as { competence: string; niveau: string; note: number | null }[];
   if (lignes.length) {
     await pool.query(
       `UPDATE evaluations SET niveau_publie = niveau, note_publiee = note, commentaire_publie = commentaire, publiee_le = ?, publiee_par = ?
@@ -828,6 +858,8 @@ export type RendezVous = {
   note_publiee: number | null;
   commentaire_publie: string | null;
   publie_le: string | null;
+  // Grille de l'épreuve (points, malus cochés), en JSON : aide privée de l'enseignant·e.
+  grille: string | null;
 };
 
 export function rendezVousNonPublie(r: RendezVous | undefined): boolean {
@@ -841,17 +873,150 @@ export async function getRendezVous(etudiantId: string): Promise<RendezVous[]> {
 }
 
 export async function enregistrerRendezVous(
-  r: Pick<RendezVous, "etudiant_id" | "annee" | "numero" | "date_rdv" | "note" | "commentaire" | "enseignant_id">,
+  r: Pick<RendezVous, "etudiant_id" | "annee" | "numero" | "date_rdv" | "note" | "commentaire" | "enseignant_id" | "grille">,
 ) {
   const pool = await obtenirPool();
   await pool.query(
-    `INSERT INTO rendez_vous (etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO rendez_vous (etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, grille)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
        date_rdv = VALUES(date_rdv), note = VALUES(note), commentaire = VALUES(commentaire),
-       enseignant_id = VALUES(enseignant_id), maj_le = VALUES(maj_le)`,
-    [r.etudiant_id, r.annee, r.numero, r.date_rdv, r.note, r.commentaire, r.enseignant_id, maintenant()],
+       enseignant_id = VALUES(enseignant_id), maj_le = VALUES(maj_le), grille = VALUES(grille)`,
+    [r.etudiant_id, r.annee, r.numero, r.date_rdv, r.note, r.commentaire, r.enseignant_id, maintenant(), r.grille],
   );
+}
+
+// ---------- Notation paramétrable et épreuves uniques ----------
+
+const globalPourNotation = globalThis as unknown as { __folioNotation?: Notation };
+
+async function chargerNotation(pool: Pool) {
+  const [lignes] = await pool.query("SELECT contenu FROM notation WHERE id = 1");
+  const ligne = (lignes as { contenu: string }[])[0];
+  let notation = NOTATION_PAR_DEFAUT;
+  if (ligne) {
+    try {
+      const lue = normaliserNotation(JSON.parse(ligne.contenu));
+      if (!verifierNotation(lue)) notation = lue;
+    } catch {
+      // Contenu illisible : on garde le barème par défaut.
+    }
+  }
+  globalPourNotation.__folioNotation = notation;
+}
+
+// Notation en vigueur (chargée au démarrage avec la base ; barème par défaut tant qu'elle ne l'est pas).
+export function notationCourante(): Notation {
+  return globalPourNotation.__folioNotation ?? NOTATION_PAR_DEFAUT;
+}
+
+export async function notationParametree(): Promise<{ maj_le: string; maj_par: string | null } | undefined> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query("SELECT maj_le, maj_par FROM notation WHERE id = 1");
+  return (lignes as { maj_le: string; maj_par: string | null }[])[0];
+}
+
+export async function enregistrerNotation(notation: Notation | null, par: string) {
+  const pool = await obtenirPool();
+  if (notation === null) {
+    await pool.query("DELETE FROM notation WHERE id = 1");
+    globalPourNotation.__folioNotation = NOTATION_PAR_DEFAUT;
+    return;
+  }
+  await pool.query(
+    `INSERT INTO notation (id, contenu, maj_le, maj_par) VALUES (1, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE contenu = VALUES(contenu), maj_le = VALUES(maj_le), maj_par = VALUES(maj_par)`,
+    [JSON.stringify(notation), maintenant(), par],
+  );
+  globalPourNotation.__folioNotation = notation;
+}
+
+// L'année a-t-elle une épreuve « par compétence » ? Sinon le niveau de chaque compétence s'évalue sans note.
+export function evaluationParCompetenceNotee(annee: number): boolean {
+  return epreuvesDe(notationCourante(), annee).some((e) => e.type === "competence");
+}
+
+export type NoteEpreuve = {
+  etudiant_id: string;
+  annee: number;
+  epreuve: string;
+  note: number | null;
+  commentaire: string;
+  grille: string | null;
+  enseignant_id: string;
+  maj_le: string;
+  note_publiee: number | null;
+  commentaire_publie: string | null;
+  publie_le: string | null;
+};
+
+export function noteEpreuveNonPubliee(n: NoteEpreuve | undefined): boolean {
+  return !!n && n.note !== null && (n.note_publiee !== n.note || (n.commentaire_publie ?? "") !== n.commentaire);
+}
+
+export async function getNotesEpreuves(etudiantId: string): Promise<NoteEpreuve[]> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query("SELECT * FROM notes_epreuves WHERE etudiant_id = ? ORDER BY annee, epreuve", [etudiantId]);
+  return lignes as NoteEpreuve[];
+}
+
+export async function enregistrerNoteEpreuve(n: Pick<NoteEpreuve, "etudiant_id" | "annee" | "epreuve" | "note" | "commentaire" | "grille" | "enseignant_id">) {
+  const pool = await obtenirPool();
+  await pool.query(
+    `INSERT INTO notes_epreuves (etudiant_id, annee, epreuve, note, commentaire, grille, enseignant_id, maj_le)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE note = VALUES(note), commentaire = VALUES(commentaire), grille = VALUES(grille),
+       enseignant_id = VALUES(enseignant_id), maj_le = VALUES(maj_le)`,
+    [n.etudiant_id, n.annee, n.epreuve, n.note, n.commentaire, n.grille, n.enseignant_id, maintenant()],
+  );
+}
+
+// Publie la note et le commentaire des épreuves uniques de l'année (de toutes, ou d'une seule) ;
+// seules les épreuves de la notation en vigueur sont publiées. Renvoie celles publiées.
+export async function publierNotesEpreuves(cible: { etudiantId: string; annee: number; epreuve?: string }): Promise<{ epreuve: string; note: number }[]> {
+  const ids = epreuvesDe(notationCourante(), cible.annee)
+    .filter((e) => e.type === "globale" && (!cible.epreuve || e.id === cible.epreuve))
+    .map((e) => e.id);
+  if (!ids.length) return [];
+  const where = "etudiant_id = ? AND annee = ? AND epreuve IN (?)";
+  const params = [cible.etudiantId, cible.annee, ids];
+  const critereChangement = "note IS NOT NULL AND (NOT (note_publiee <=> note) OR NOT (commentaire_publie <=> commentaire))";
+  const pool = await obtenirPool();
+  const [avant] = await pool.query(`SELECT epreuve, note FROM notes_epreuves WHERE ${where} AND ${critereChangement}`, params);
+  const lignes = avant as { epreuve: string; note: number }[];
+  if (lignes.length) {
+    await pool.query(`UPDATE notes_epreuves SET note_publiee = note, commentaire_publie = commentaire, publie_le = ? WHERE ${where} AND ${critereChangement}`, [
+      maintenant(),
+      ...params,
+    ]);
+  }
+  return lignes;
+}
+
+// Notes d'un·e étudiant·e pour une année, épreuve par épreuve (« publie » : versions publiées
+// seulement, sinon brouillons), et note finale de chaque compétence selon la notation en vigueur.
+export function notesDeLAnnee(
+  d: { evaluations: Evaluation[]; rendezVous: RendezVous[]; notesEpreuves: NoteEpreuve[] },
+  annee: number,
+  publie: boolean,
+) {
+  const epreuves = epreuvesDe(notationCourante(), annee);
+  const noteAnnuelle = (id: string): number | null => {
+    const e = epreuves.find((x) => x.id === id);
+    if (!e) return null;
+    if (e.type === "rdv") {
+      const r = d.rendezVous.find((x) => x.annee === annee && x.numero === numeroRdv(epreuves, e));
+      return (publie ? r?.note_publiee : r?.note) ?? null;
+    }
+    const n = d.notesEpreuves.find((x) => x.annee === annee && x.epreuve === id);
+    return (publie ? n?.note_publiee : n?.note) ?? null;
+  };
+  const noteCompetence = (code: string): number | null => {
+    const ev = d.evaluations.find((x) => x.annee === annee && x.competence === code);
+    return (publie ? ev?.note_publiee : ev?.note) ?? null;
+  };
+  const finale = (code: string) => noteFinale(epreuves, (e) => (e.type === "competence" ? noteCompetence(code) : noteAnnuelle(e.id)));
+  return { epreuves, noteAnnuelle, noteCompetence, finale };
 }
 
 // Publie la note et le compte rendu du (ou des) rendez-vous ; renvoie ceux publiés.
@@ -1155,7 +1320,8 @@ export async function historiqueCompte(id: string) {
     evaluationsRecues: await compte("SELECT COUNT(*) AS n FROM evaluations WHERE etudiant_id = ?", [id]),
     evaluationsDonnees:
       (await compte("SELECT COUNT(*) AS n FROM evaluations WHERE enseignant_id = ? OR publiee_par = ?", [id, id])) +
-      (await compte("SELECT COUNT(*) AS n FROM rendez_vous WHERE enseignant_id = ?", [id])),
+      (await compte("SELECT COUNT(*) AS n FROM rendez_vous WHERE enseignant_id = ?", [id])) +
+      (await compte("SELECT COUNT(*) AS n FROM notes_epreuves WHERE enseignant_id = ?", [id])),
     actionsJournal: await compte("SELECT COUNT(*) AS n FROM journal WHERE acteur_id = ?", [id]),
     etudiantsSuivis: await compte("SELECT COUNT(*) AS n FROM utilisateurs WHERE referent_id = ?", [id]),
   };
@@ -1169,7 +1335,7 @@ export async function supprimerEtudiant(id: string) {
   const conn: PoolConnection = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    for (const table of ["traces", "argumentaires", "evaluations", "rendez_vous", "presentations", "journal", "consultations"]) {
+    for (const table of ["traces", "argumentaires", "evaluations", "rendez_vous", "notes_epreuves", "presentations", "journal", "consultations"]) {
       await conn.query(`DELETE FROM ${table} WHERE etudiant_id = ?`, [id]);
     }
     await conn.query("DELETE FROM notifications WHERE destinataire_id = ?", [id]);
@@ -1641,24 +1807,14 @@ export async function listerPortfoliosAEvaluer(evaluateurId: string): Promise<Ut
   return lignes as Utilisateur[];
 }
 
-// Démonstration : grilles d'évaluation sur C1 à C3, une étudiante évaluatrice (BUT3 GPRH) chargée
-// de trois portfolios de BUT1, et des AC cochés sur les traces existantes. Une seule fois.
+// Démonstration : une étudiante évaluatrice (BUT3 GPRH) chargée de trois portfolios de BUT1, et des
+// AC cochés sur les traces existantes. Une seule fois. (Les grilles viennent désormais de la notation.)
 async function completerDemoEvaluation(pool: Pool) {
   if (!modeDemo()) return;
   const [lignes] = await pool.query("SELECT evaluateur FROM utilisateurs WHERE id = 'etu-demo-12'");
   const alice = (lignes as { evaluateur: number }[])[0];
   if (!alice || alice.evaluateur) return;
-
   const ref = referentielDe(PN_2022.code);
-  const grille = [
-    { libelle: "Argumentaire structuré (situation, action, apprentissage)", points: 6 },
-    { libelle: "Traces pertinentes et en lien avec les AC cochés", points: 6 },
-    { libelle: "Recul réflexif et transfert", points: 5 },
-    { libelle: "Qualité de l'expression écrite", points: 3 },
-  ];
-  if (!ref.tronc.some((c) => c.grille?.length)) {
-    await enregistrerReferentielAvec(pool, { ...ref, tronc: ref.tronc.map((c) => ({ ...c, grille })) });
-  }
 
   await pool.query("UPDATE utilisateurs SET evaluateur = 1 WHERE id = 'etu-demo-12'");
   await pool.query("UPDATE utilisateurs SET evaluateur_id = 'etu-demo-12' WHERE id IN ('etu-demo-01', 'etu-demo-02', 'etu-demo-05')");
@@ -2148,6 +2304,9 @@ export type DonneesTransfert = {
   // Ajoutés avec les référentiels par PN (absents des exports plus anciens).
   referentiels?: { code: string; libelle: string; contenu: string; maj_le: string }[];
   evaluations_pairs?: EvaluationPair[];
+  // Ajoutés avec la notation paramétrable (absents des exports plus anciens).
+  notes_epreuves?: NoteEpreuve[];
+  notation?: string | null;
 };
 
 export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
@@ -2169,8 +2328,12 @@ export async function exporterToutesLesDonnees(): Promise<DonneesTransfert> {
       "SELECT etudiant_id, annee, competence, niveau, commentaire, enseignant_id, maj_le, niveau_publie, commentaire_publie, publiee_le, publiee_par, note, note_publiee FROM evaluations",
     ),
     rendez_vous: await requete<RendezVous>(
-      "SELECT etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le FROM rendez_vous",
+      "SELECT etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le, grille FROM rendez_vous",
     ),
+    notes_epreuves: await requete<NoteEpreuve>(
+      "SELECT etudiant_id, annee, epreuve, note, commentaire, grille, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le FROM notes_epreuves",
+    ),
+    notation: (await requete<{ contenu: string }>("SELECT contenu FROM notation WHERE id = 1"))[0]?.contenu ?? null,
     journal: await requete("SELECT etudiant_id, acteur_id, annee, competence, type, detail, cree_le FROM journal"),
     commentaires: await requete("SELECT etudiant_id, annee, section, auteur_id, texte, cree_le, lu_le FROM commentaires"),
     referentiels: await requete("SELECT code, libelle, contenu, maj_le FROM referentiels"),
@@ -2206,6 +2369,10 @@ export async function importerToutesLesDonnees(
     // présente (même code) n'est jamais écrasée.
     for (const r of donnees.referentiels ?? []) {
       await conn.query("INSERT IGNORE INTO referentiels (code, libelle, contenu, maj_le) VALUES (?, ?, ?, ?)", [r.code, r.libelle, r.contenu, r.maj_le]);
+    }
+    // Notation : reprise seulement si l'instance de destination n'a pas encore la sienne.
+    if (donnees.notation) {
+      await conn.query("INSERT IGNORE INTO notation (id, contenu, maj_le, maj_par) VALUES (1, ?, ?, NULL)", [donnees.notation, maintenant()]);
     }
 
     // 1) Résolution de tous les comptes avant toute écriture, pour que les référents (y compris
@@ -2310,12 +2477,25 @@ export async function importerToutesLesDonnees(
       if (!etudiantId) continue;
       const enseignantId = remap.get(r.enseignant_id) ?? r.enseignant_id;
       await conn.query(
-        `INSERT INTO rendez_vous (etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO rendez_vous (etudiant_id, annee, numero, date_rdv, note, commentaire, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le, grille)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE date_rdv = VALUES(date_rdv), note = VALUES(note), commentaire = VALUES(commentaire),
            enseignant_id = VALUES(enseignant_id), maj_le = VALUES(maj_le), note_publiee = VALUES(note_publiee),
-           commentaire_publie = VALUES(commentaire_publie), publie_le = VALUES(publie_le)`,
-        [etudiantId, r.annee, r.numero, r.date_rdv, r.note, r.commentaire, enseignantId, r.maj_le, r.note_publiee, r.commentaire_publie, r.publie_le],
+           commentaire_publie = VALUES(commentaire_publie), publie_le = VALUES(publie_le), grille = VALUES(grille)`,
+        [etudiantId, r.annee, r.numero, r.date_rdv, r.note, r.commentaire, enseignantId, r.maj_le, r.note_publiee, r.commentaire_publie, r.publie_le, r.grille ?? null],
+      );
+    }
+
+    for (const n of donnees.notes_epreuves ?? []) {
+      const etudiantId = remap.get(n.etudiant_id);
+      if (!etudiantId) continue;
+      const enseignantId = remap.get(n.enseignant_id) ?? n.enseignant_id;
+      await conn.query(
+        `INSERT INTO notes_epreuves (etudiant_id, annee, epreuve, note, commentaire, grille, enseignant_id, maj_le, note_publiee, commentaire_publie, publie_le)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE note = VALUES(note), commentaire = VALUES(commentaire), grille = VALUES(grille), enseignant_id = VALUES(enseignant_id),
+           maj_le = VALUES(maj_le), note_publiee = VALUES(note_publiee), commentaire_publie = VALUES(commentaire_publie), publie_le = VALUES(publie_le)`,
+        [etudiantId, n.annee, n.epreuve, n.note, n.commentaire, n.grille, enseignantId, n.maj_le, n.note_publiee, n.commentaire_publie, n.publie_le],
       );
     }
 
@@ -2399,6 +2579,7 @@ export async function importerToutesLesDonnees(
   // Référentiels ajoutés : rechargés dans le cache. Comptes importés d'une instance plus ancienne
   // (sans référentiel) : version de leur année.
   await initialiserReferentiels(pool);
+  await chargerNotation(pool);
 
   return rapport;
 }
@@ -2492,13 +2673,34 @@ export async function appliquerAnnuaireErp(a: AnnuaireErp): Promise<{ crees: num
 }
 
 // Notes publiées du portfolio (une par étudiant·e, année et compétence), pour l'ERP.
+// Note finale de chaque compétence (moyenne pondérée des épreuves de l'année selon la notation en
+// vigueur, sur les notes publiées), seulement quand toutes les épreuves de l'année sont publiées.
 export async function notesPortfolioPubliees(): Promise<{ email: string; annee: number; competence: string; note: number }[]> {
   const pool = await obtenirPool();
-  const [lignes] = await pool.query(
-    `SELECT LOWER(u.email) AS email, e.annee, e.competence, e.note_publiee AS note FROM evaluations e JOIN utilisateurs u ON u.id = e.etudiant_id
-     WHERE u.role = 'etudiant' AND e.note_publiee IS NOT NULL ORDER BY u.email, e.annee, e.competence`,
-  );
-  return lignes as { email: string; annee: number; competence: string; note: number }[];
+  const requete = async <T>(sql: string) => (await pool.query(sql))[0] as T[];
+  const etudiants = await requete<Utilisateur>("SELECT * FROM utilisateurs WHERE role = 'etudiant' ORDER BY email");
+  const parEtudiant = <T extends { etudiant_id: string }>(liste: T[]) => {
+    const m = new Map<string, T[]>();
+    for (const x of liste) m.set(x.etudiant_id, [...(m.get(x.etudiant_id) ?? []), x]);
+    return m;
+  };
+  const evaluations = parEtudiant(await requete<Evaluation>("SELECT * FROM evaluations WHERE publiee_le IS NOT NULL"));
+  const rendezVous = parEtudiant(await requete<RendezVous>("SELECT * FROM rendez_vous WHERE publie_le IS NOT NULL"));
+  const notesEpreuves = parEtudiant(await requete<NoteEpreuve>("SELECT * FROM notes_epreuves WHERE publie_le IS NOT NULL"));
+  const sortie: { email: string; annee: number; competence: string; note: number }[] = [];
+  for (const u of etudiants) {
+    const d = { evaluations: evaluations.get(u.id) ?? [], rendezVous: rendezVous.get(u.id) ?? [], notesEpreuves: notesEpreuves.get(u.id) ?? [] };
+    const annees = new Set([...d.evaluations, ...d.rendezVous, ...d.notesEpreuves].map((x) => x.annee));
+    for (const annee of [...annees].sort()) {
+      if (!estAnneeBUT(annee)) continue;
+      const { finale } = notesDeLAnnee(d, annee, true);
+      for (const c of competencesDeLAnnee(referentielDe(u), annee, u.parcours)) {
+        const note = finale(c.code);
+        if (note !== null) sortie.push({ email: u.email.toLowerCase(), annee, competence: c.code, note });
+      }
+    }
+  }
+  return sortie;
 }
 
 // Jeton de passage depuis l'ERP : à usage unique (son numéro est retenu dans jetons_connexion, déjà marqué utilisé).

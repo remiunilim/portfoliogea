@@ -2,7 +2,11 @@ import {
   acsDeTrace,
   ANNEE_PRESENTATION,
   brouillonNonPublie,
+  noteEpreuveNonPubliee,
+  notationCourante,
+  notesDeLAnnee,
   rendezVousNonPublie,
+  type NoteEpreuve,
   type EvaluationPair,
   type Argumentaire,
   type Commentaire,
@@ -21,18 +25,26 @@ import {
   infosParcours,
   libelleEvaluation,
   MAX_TRACES_PAR_COMPETENCE,
-  noteFinale,
   NOTE_MAX,
-  POIDS_COMPETENCE,
-  pourcentage,
-  RENDEZ_VOUS,
-  lirePointsGrille,
-  noteProposeeGrille,
-  totalPointsGrille,
   type AnneeBUT,
   type Competence,
   type Referentiel,
 } from "@/lib/referentiel";
+import {
+  epreuveCompetence,
+  epreuvesAnnuelles,
+  epreuvesDe,
+  formatPoids,
+  formuleNoteFinale,
+  grilleDeCompetence,
+  libelleCourt,
+  lireSaisie,
+  noteProposee,
+  numeroRdv,
+  totalCriteres,
+  type CritereNotation,
+  type Epreuve,
+} from "@/lib/notation";
 import {
   cleDepot,
   couleurCompetence,
@@ -54,7 +66,7 @@ import {
   FormNouvelleTrace,
   FormPresentation,
   FormPublierAnnee,
-  FormRendezVous,
+  FormEpreuve,
   MarqueurCommentairesLus,
 } from "./formulaires";
 
@@ -65,6 +77,8 @@ export type DonneesPortfolio = {
   traces: Trace[];
   evaluations: Evaluation[];
   rendezVous: RendezVous[];
+  // Notes des épreuves uniques de l'année (ex. classeur écrit), voir src/lib/notation.ts.
+  notesEpreuves: NoteEpreuve[];
   depots: { annee: number; competence: string; publie_le: string }[];
   commentaires: Commentaire[];
   journal: (EntreeJournal & { acteur_nom: string; acteur_role: string })[];
@@ -319,6 +333,8 @@ export function VueCompetence({
   const derniereModif = donnees.modifsEtudiant.get(`${annee}-${competence.code}`);
   const modifieApresEval = evaluation && derniereModif && derniereModif > evaluation.maj_le;
   const journal = donnees.journal.filter((j) => j.annee === annee && j.competence === competence.code);
+  const epreuveComp = epreuveCompetence(epreuvesDe(notationCourante(), annee));
+  const grille = grilleDeCompetence(competence, epreuveComp);
 
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
@@ -408,8 +424,10 @@ export function VueCompetence({
               niveau={evaluation?.niveau ?? "non_evalue"}
               note={evaluation?.note ?? null}
               commentaire={evaluation?.commentaire ?? ""}
-              grille={competence.grille ?? []}
-              points={lirePointsGrille(evaluation?.grille, competence.grille)}
+              criteres={grille.criteres}
+              malus={grille.malus}
+              saisie={lireSaisie(evaluation?.grille, grille.criteres, grille.malus)}
+              epreuve={epreuveComp ? epreuveComp.libelle : null}
             />
           </Carte>
         ) : pair ? (
@@ -423,8 +441,8 @@ export function VueCompetence({
                   {...cellule}
                   niveau={pairEval?.niveau ?? "non_evalue"}
                   commentaire={pairEval?.commentaire ?? ""}
-                  grille={competence.grille ?? []}
-                  points={lirePointsGrille(pairEval?.grille, competence.grille)}
+                  criteres={grille.criteres}
+                  saisie={lireSaisie(pairEval?.grille, grille.criteres, [])}
                 />
               </>
             ) : (
@@ -442,7 +460,7 @@ export function VueCompetence({
           )
         )}
 
-        {pairEval && !pair && <CarteEvaluationPair evaluation={pairEval} grille={competence.grille} />}
+        {pairEval && !pair && <CarteEvaluationPair evaluation={pairEval} criteres={grille.criteres} />}
 
         <Carte titre="Apprentissages critiques visés" className="text-sm">
           <ul className="space-y-1.5">
@@ -481,17 +499,9 @@ export function VueCompetence({
           </details>
         </Carte>
 
-        {competence.grille?.length && !evaluer && !pair ? (
-          <Carte titre="Grille d'évaluation" className="text-sm">
-            <ul className="space-y-1">
-              {competence.grille.map((c) => (
-                <li key={c.libelle} className="flex justify-between gap-3">
-                  <span>{c.libelle}</span>
-                  <span className="shrink-0 tabular-nums text-muted">{String(c.points).replace(".", ",")} pts</span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-2 text-xs text-muted">Total ramené sur {NOTE_MAX}.</p>
+        {grille.criteres.length && !evaluer && !pair ? (
+          <Carte titre={epreuveComp ? `Grille d'évaluation · ${epreuveComp.libelle}` : "Grille d'évaluation"} className="text-sm">
+            <DetailGrille criteres={grille.criteres} />
           </Carte>
         ) : null}
 
@@ -577,14 +587,15 @@ function CarteTrace({ trace, modifiable, acs }: { trace: Trace; modifiable: bool
 }
 
 // Évaluation laissée par l'étudiant·e évaluateur·rice, lue par l'étudiant·e et ses enseignant·e·s.
-function CarteEvaluationPair({ evaluation, grille }: { evaluation: EvaluationPair & { evaluateur_nom: string }; grille?: Competence["grille"] }) {
-  const points = lirePointsGrille(evaluation.grille, grille);
-  const proposee = noteProposeeGrille(points, grille);
+function CarteEvaluationPair({ evaluation, criteres }: { evaluation: EvaluationPair & { evaluateur_nom: string }; criteres: CritereNotation[] }) {
+  const grille = criteres;
+  const points = lireSaisie(evaluation.grille, criteres, []).points;
+  const proposee = noteProposee({ points, malus: [] }, criteres, []);
   return (
     <Carte titre="Évaluation par un pair" className="text-sm">
       <BadgeEvaluation niveau={evaluation.niveau} />
       <p className="mt-3 whitespace-pre-wrap">{evaluation.commentaire}</p>
-      {grille?.length && points.some((p) => p !== null) ? (
+      {grille.length && points.some((p) => p !== null) ? (
         <ul className="mt-3 space-y-1 text-xs text-muted">
           {grille.map((c, i) => (
             <li key={c.libelle} className="flex justify-between gap-3">
@@ -598,7 +609,7 @@ function CarteEvaluationPair({ evaluation, grille }: { evaluation: EvaluationPai
             <li className="flex justify-between gap-3 border-t border-line pt-1 font-medium text-foreground">
               <span>Total indicatif</span>
               <span className="tabular-nums">
-                {formatNote(proposee)} (sur {totalPointsGrille(grille)} pts)
+                {formatNote(proposee)} (sur {totalCriteres(grille)} pts)
               </span>
             </li>
           )}
@@ -613,14 +624,44 @@ function CarteEvaluationPair({ evaluation, grille }: { evaluation: EvaluationPai
 
 // ---------- Rendez-vous de suivi et notes finales ----------
 
-// Synthèse des notes d'une année. « publie » : uniquement ce que l'étudiant voit ;
-// sinon les brouillons du référent (calcul provisoire).
+// Critères d'une grille et leurs niveaux, en lecture (étudiant·e, enseignant·e non référent·e).
+function DetailGrille({ criteres }: { criteres: CritereNotation[] }) {
+  return (
+    <>
+      <ul className="space-y-2">
+        {criteres.map((c) => (
+          <li key={c.libelle}>
+            <div className="flex justify-between gap-3">
+              <span className="font-medium">{c.libelle}</span>
+              <span className="shrink-0 tabular-nums text-muted">{String(c.points).replace(".", ",")} pts</span>
+            </div>
+            {(c.niveaux ?? []).length > 0 && (
+              <details className="mt-0.5">
+                <summary className="cursor-pointer text-xs text-primary">Niveaux attendus</summary>
+                <ul className="mt-1 space-y-1 text-xs text-muted">
+                  {c.niveaux!.map((n) => (
+                    <li key={n.libelle}>
+                      <strong className="text-foreground">
+                        {n.libelle} ({n.min === n.max ? n.min : `${n.min} à ${n.max}`})
+                      </strong>{" "}
+                      : {n.descriptif}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+      {totalCriteres(criteres) !== NOTE_MAX && <p className="mt-2 text-xs text-muted">Total ramené sur {NOTE_MAX}.</p>}
+    </>
+  );
+}
+
+// Synthèse des notes d'une année, épreuve par épreuve selon la notation paramétrée.
+// « publie » : uniquement ce que l'étudiant voit ; sinon les brouillons du référent (calcul provisoire).
 export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPortfolio; annee: AnneeBUT; publie: boolean }) {
-  const rdv = (numero: number) => {
-    const r = donnees.rendezVous.find((x) => x.annee === annee && x.numero === numero);
-    return publie ? (r?.note_publiee ?? null) : (r?.note ?? null);
-  };
-  const [rdv1, rdv2] = [rdv(1), rdv(2)];
+  const { epreuves, noteAnnuelle, noteCompetence, finale } = notesDeLAnnee(donnees, annee, publie);
   const cellule = (n: number | null) => (n === null ? <span className="text-slate-400">—</span> : formatNote(n));
   return (
     <div className="overflow-x-auto rounded-xl border border-line bg-surface">
@@ -629,18 +670,19 @@ export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPort
           <tr className="border-b border-line">
             <th className="px-4 py-2.5 font-medium">Compétence</th>
             <th className="px-3 py-2.5 font-medium">Niveau</th>
-            <th className="px-3 py-2.5 text-center font-medium">Compétence ({pourcentage(POIDS_COMPETENCE)})</th>
-            <th className="px-3 py-2.5 text-center font-medium">RDV 1 ({pourcentage(RENDEZ_VOUS[0].poids)})</th>
-            <th className="px-3 py-2.5 text-center font-medium">RDV 2 ({pourcentage(RENDEZ_VOUS[1].poids)})</th>
-            <th className="px-4 py-2.5 text-center font-semibold text-foreground">Note finale</th>
+            {epreuves.map((e) => (
+              <th key={e.id} className="px-3 py-2.5 text-center font-medium" title={e.libelle}>
+                {e.type === "rdv" ? libelleCourt(epreuves, e) : e.libelle} ({formatPoids(e.poids)})
+              </th>
+            ))}
+            {epreuves.length > 0 && <th className="px-4 py-2.5 text-center font-semibold text-foreground">Note finale</th>}
           </tr>
         </thead>
         <tbody>
           {competencesDeLAnnee(donnees.ref, annee, donnees.etudiant.parcours).map((c) => {
             const ev = donnees.evaluations.find((e) => e.annee === annee && e.competence === c.code);
             const niveau = (publie ? ev?.niveau_publie : ev?.niveau) ?? "non_evalue";
-            const note = publie ? (ev?.note_publiee ?? null) : (ev?.note ?? null);
-            const finale = noteFinale(note, rdv1, rdv2);
+            const note = finale(c.code);
             return (
               <tr key={c.code} className="border-b border-line last:border-0">
                 <td className="px-4 py-2.5">
@@ -654,81 +696,128 @@ export function SyntheseNotes({ donnees, annee, publie }: { donnees: DonneesPort
                 <td className="px-3 py-2.5">
                   <BadgeEvaluation niveau={niveau} />
                 </td>
-                <td className="px-3 py-2.5 text-center tabular-nums">{cellule(note)}</td>
-                <td className="px-3 py-2.5 text-center tabular-nums">{cellule(rdv1)}</td>
-                <td className="px-3 py-2.5 text-center tabular-nums">{cellule(rdv2)}</td>
-                <td className="px-4 py-2.5 text-center text-base font-semibold tabular-nums">
-                  {finale === null ? <span className="text-xs font-normal text-slate-400">en attente</span> : formatNote(finale)}
-                </td>
+                {epreuves.map((e) => (
+                  <td key={e.id} className="px-3 py-2.5 text-center tabular-nums">
+                    {cellule(e.type === "competence" ? noteCompetence(c.code) : noteAnnuelle(e.id))}
+                  </td>
+                ))}
+                {epreuves.length > 0 && (
+                  <td className="px-4 py-2.5 text-center text-base font-semibold tabular-nums">
+                    {note === null ? <span className="text-xs font-normal text-slate-400">en attente</span> : formatNote(note)}
+                  </td>
+                )}
               </tr>
             );
           })}
         </tbody>
       </table>
       <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
-        Note finale = {pourcentage(RENDEZ_VOUS[0].poids)} × RDV 1 + {pourcentage(RENDEZ_VOUS[1].poids)} × RDV 2 + {pourcentage(POIDS_COMPETENCE)} × note de la
-        compétence. Elle s&apos;affiche quand les trois notes sont {publie ? "publiées" : "saisies"}.
-        {!publie && " Calcul provisoire sur les brouillons : l'étudiant·e ne voit que les notes publiées."}
+        {epreuves.length ? (
+          <>
+            Note finale = {formuleNoteFinale(epreuves)}. Elle s&apos;affiche quand toutes les notes sont {publie ? "publiées" : "saisies"}.
+            {!publie && " Calcul provisoire sur les brouillons : l'étudiant·e ne voit que les notes publiées."}
+          </>
+        ) : (
+          "Aucune épreuve notée cette année : seul le niveau atteint est évalué."
+        )}
       </p>
     </div>
+  );
+}
+
+function CarteEpreuve({ donnees, annee, epreuves, epreuve }: { donnees: DonneesPortfolio; annee: AnneeBUT; epreuves: Epreuve[]; epreuve: Epreuve }) {
+  const { etudiant } = donnees;
+  const enseignant = donnees.droits.evaluer;
+  const rdv = epreuve.type === "rdv";
+  const r = rdv ? donnees.rendezVous.find((x) => x.annee === annee && x.numero === numeroRdv(epreuves, epreuve)) : undefined;
+  const n = rdv ? undefined : donnees.notesEpreuves.find((x) => x.annee === annee && x.epreuve === epreuve.id);
+  const ligne = r ?? n;
+  const nonPublie = rdv ? rendezVousNonPublie(r) : noteEpreuveNonPubliee(n);
+  return (
+    <Carte
+      titre={
+        <span className="flex items-center justify-between gap-2">
+          {epreuve.libelle}
+          <span className="text-xs font-normal text-muted">{formatPoids(epreuve.poids)} de chaque note finale</span>
+        </span>
+      }
+    >
+      {(epreuve.periode || epreuve.consignes) && (
+        <div className="mb-3 space-y-1 text-xs text-muted">
+          {epreuve.periode && <p className="font-medium text-foreground">{epreuve.periode}</p>}
+          {epreuve.consignes && <p>{epreuve.consignes}</p>}
+        </div>
+      )}
+      {enseignant ? (
+        <>
+          {ligne && (
+            <p
+              className={`mb-3 rounded-md px-3 py-2 text-xs ${
+                !ligne.publie_le ? "bg-slate-100 text-slate-700" : nonPublie ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-800"
+              }`}
+            >
+              {!ligne.publie_le
+                ? "Brouillon non publié : invisible pour l'étudiant·e."
+                : nonPublie
+                  ? `Modifications non publiées. L'étudiant·e voit encore ${formatNote(ligne.note_publiee)}.`
+                  : `Publié le ${dateCourte(ligne.publie_le)} : visible par l'étudiant·e.`}
+            </p>
+          )}
+          <FormEpreuve
+            etudiantId={etudiant.id}
+            annee={annee}
+            epreuve={epreuve.id}
+            type={epreuve.type}
+            date={r?.date_rdv ?? null}
+            note={ligne?.note ?? null}
+            commentaire={ligne?.commentaire ?? ""}
+            criteres={epreuve.criteres}
+            malus={epreuve.malus}
+            saisie={lireSaisie(ligne?.grille, epreuve.criteres, epreuve.malus)}
+          />
+        </>
+      ) : ligne?.publie_le && ligne.note_publiee !== null ? (
+        <div className="space-y-2 text-sm">
+          <p className="text-2xl font-semibold tabular-nums">{formatNote(ligne.note_publiee)}</p>
+          {r?.date_rdv && <p className="text-xs text-muted">Rendez-vous du {dateCourte(r.date_rdv)}</p>}
+          {ligne.commentaire_publie && <p className="whitespace-pre-wrap">{ligne.commentaire_publie}</p>}
+        </div>
+      ) : (
+        <p className="text-sm text-muted">Pas encore de note publiée.</p>
+      )}
+      {!enseignant && epreuve.criteres.length > 0 && (
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer text-xs font-medium text-primary">Grille d&apos;évaluation</summary>
+          <div className="mt-2">
+            <DetailGrille criteres={epreuve.criteres} />
+          </div>
+        </details>
+      )}
+    </Carte>
   );
 }
 
 export async function VueSuivi({ donnees, annee }: { donnees: DonneesPortfolio; annee: AnneeBUT }) {
   const { etudiant } = donnees;
   const enseignant = donnees.droits.evaluer;
+  const epreuves = epreuvesDe(notationCourante(), annee);
+  const annuelles = epreuvesAnnuelles(epreuves);
+  const parComp = epreuveCompetence(epreuves);
   return (
     <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-2">
-        {RENDEZ_VOUS.map((def) => {
-          const r = donnees.rendezVous.find((x) => x.annee === annee && x.numero === def.numero);
-          return (
-            <Carte
-              key={def.numero}
-              titre={
-                <span className="flex items-center justify-between gap-2">
-                  {def.libelle}
-                  <span className="text-xs font-normal text-muted">{pourcentage(def.poids)} de chaque note finale</span>
-                </span>
-              }
-            >
-              {enseignant ? (
-                <>
-                  {r && (
-                    <p
-                      className={`mb-3 rounded-md px-3 py-2 text-xs ${
-                        !r.publie_le ? "bg-slate-100 text-slate-700" : rendezVousNonPublie(r) ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-800"
-                      }`}
-                    >
-                      {!r.publie_le
-                        ? "Brouillon non publié : invisible pour l'étudiant·e."
-                        : rendezVousNonPublie(r)
-                          ? `Modifications non publiées. L'étudiant·e voit encore ${formatNote(r.note_publiee)}.`
-                          : `Publié le ${dateCourte(r.publie_le)} : visible par l'étudiant·e.`}
-                    </p>
-                  )}
-                  <FormRendezVous
-                    etudiantId={etudiant.id}
-                    annee={annee}
-                    numero={def.numero}
-                    date={r?.date_rdv ?? null}
-                    note={r?.note ?? null}
-                    commentaire={r?.commentaire ?? ""}
-                  />
-                </>
-              ) : r?.publie_le && r.note_publiee !== null ? (
-                <div className="space-y-2 text-sm">
-                  <p className="text-2xl font-semibold tabular-nums">{formatNote(r.note_publiee)}</p>
-                  {r.date_rdv && <p className="text-xs text-muted">Rendez-vous du {dateCourte(r.date_rdv)}</p>}
-                  {r.commentaire_publie && <p className="whitespace-pre-wrap">{r.commentaire_publie}</p>}
-                </div>
-              ) : (
-                <p className="text-sm text-muted">Pas encore de note publiée pour ce rendez-vous.</p>
-              )}
-            </Carte>
-          );
-        })}
-      </div>
+      {annuelles.length > 0 && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {annuelles.map((e) => (
+            <CarteEpreuve key={e.id} donnees={donnees} annee={annee} epreuves={epreuves} epreuve={e} />
+          ))}
+        </div>
+      )}
+      {parComp && (
+        <p className="rounded-lg border border-line bg-surface px-4 py-3 text-sm text-muted">
+          <strong className="text-foreground">{parComp.libelle}</strong> ({formatPoids(parComp.poids)}) : noté compétence par compétence, dans l&apos;onglet
+          de chaque compétence.{parComp.periode && ` ${parComp.periode}.`}
+        </p>
+      )}
 
       <section className="space-y-2">
         <h2 className="text-base font-semibold">Notes finales par compétence · BUT{annee}</h2>
@@ -743,11 +832,16 @@ export async function VueSuivi({ donnees, annee }: { donnees: DonneesPortfolio; 
   );
 }
 
-// Brouillons publiables d'une année : évaluations notées et rendez-vous modifiés.
+// Brouillons publiables d'une année : évaluations (notées si l'année a une épreuve par compétence),
+// rendez-vous et épreuves uniques modifiés.
 function notesEnAttente(donnees: DonneesPortfolio, annee: number) {
+  const epreuves = epreuvesDe(notationCourante(), annee);
+  const noteDemandee = !!epreuveCompetence(epreuves);
+  const globales = epreuves.filter((e) => e.type === "globale").map((e) => e.id);
   return (
-    donnees.evaluations.filter((e) => e.annee === annee && e.niveau !== "non_evalue" && e.note !== null && brouillonNonPublie(e)).length +
-    donnees.rendezVous.filter((r) => r.annee === annee && rendezVousNonPublie(r)).length
+    donnees.evaluations.filter((e) => e.annee === annee && e.niveau !== "non_evalue" && (!noteDemandee || e.note !== null) && brouillonNonPublie(e)).length +
+    donnees.rendezVous.filter((r) => r.annee === annee && rendezVousNonPublie(r)).length +
+    donnees.notesEpreuves.filter((n) => n.annee === annee && globales.includes(n.epreuve) && noteEpreuveNonPubliee(n)).length
   );
 }
 
@@ -880,7 +974,7 @@ export async function VueComplete({ donnees, anneeMax }: { donnees: DonneesPortf
           })}
           {!pair && (
             <div className="space-y-2 break-inside-avoid">
-              <h3 className="text-sm font-semibold">Rendez-vous de suivi et notes finales · BUT{annee}</h3>
+              <h3 className="text-sm font-semibold">Notes de l&apos;année et notes finales · BUT{annee}</h3>
               <SyntheseNotes donnees={donnees} annee={annee} publie />
             </div>
           )}

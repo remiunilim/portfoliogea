@@ -280,7 +280,7 @@ export function FormCompetence({
         })}
       </div>
       <label className="block text-sm">
-        <span className="mb-1 block font-medium">Grille d&apos;évaluation (facultative) : un critère par ligne, « critère ; points »</span>
+        <span className="mb-1 block font-medium">Grille propre à cette compétence (facultative) : un critère par ligne, « critère ; points »</span>
         <textarea
           name="grille"
           rows={4}
@@ -289,7 +289,7 @@ export function FormCompetence({
           className={champ}
         />
         <span className="mt-1 block text-xs text-muted">
-          Les enseignant·e·s la remplissent en évaluant : le total est ramené sur 20 et peut être reporté dans la note. Elle sert aussi au pair évaluateur.
+          Laissez vide pour utiliser la grille de l&apos;épreuve « par compétence » définie dans la page Notation (ex. oral final, rapport). Si elle est remplie, elle la remplace pour cette compétence. Le total est ramené sur 20 et peut être reporté dans la note ; elle sert aussi au pair évaluateur.
         </span>
       </label>
       <div className="flex flex-wrap items-center gap-3">

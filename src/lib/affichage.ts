@@ -14,6 +14,8 @@ export const LIBELLES_JOURNAL: Record<string, string> = {
   evaluation_publiee: "a publié l'évaluation",
   rendez_vous: "a noté un rendez-vous de suivi",
   rendez_vous_publie: "a publié la note d'un rendez-vous de suivi",
+  epreuve: "a noté une épreuve",
+  epreuve_publie: "a publié la note d'une épreuve",
   passage_annee: "a fait passer l'étudiant·e d'année",
   compte_modifie: "a modifié le compte",
   commentaire: "a commenté",

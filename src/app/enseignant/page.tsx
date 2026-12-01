@@ -11,9 +11,10 @@ import {
   getEvaluations,
   getJournal,
   getPresentation,
+  getNotesEpreuves,
   getRendezVous,
   getTraces,
-  rendezVousNonPublie,
+  notationCourante,
   listerEnseignants,
   listerEtudiants,
   pnParAnnee,
@@ -30,11 +31,10 @@ import {
   formatNote,
   infosParcours,
   PARCOURS_PAR_DEFAUT,
-  pourcentage,
-  RENDEZ_VOUS,
   type AnneeBUT,
   type Competence,
 } from "@/lib/referentiel";
+import { epreuvesAnnuelles, epreuvesDe, formatPoids, libelleCourt, numeroRdv } from "@/lib/notation";
 import { cleDepot, couleurCompetence, dateRelative, depotsPublieSet, entreeJournalVisible } from "@/lib/affichage";
 
 type EtatCellule = {
@@ -111,6 +111,10 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
     return `/enseignant/export${q ? `?${q}` : ""}`;
   })();
 
+  // Épreuves notées une fois dans l'année (rendez-vous, classeur…) : une colonne chacune.
+  const epreuvesPromo = epreuvesDe(notationCourante(), promo);
+  const annuelles = epreuvesAnnuelles(epreuvesPromo);
+
   const lignes = await Promise.all(
     etudiants.map(async (etu) => {
       // Étudiant·e suivi·e (référent·e ou administrateur) : brouillons d'évaluation et « nouveau » ;
@@ -154,11 +158,19 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
       }
       // Années antérieures complétées après coup (historique BUT1/BUT2).
       const historique = [...modifs.entries()].filter(([cle]) => Number(cle.split("-")[0]) < promo).length;
-      const rdv = (await getRendezVous(etu.id))
-        .filter((r) => r.annee === promo)
+      const rdvs = await getRendezVous(etu.id);
+      const notesEp = await getNotesEpreuves(etu.id);
+      const epreuves = annuelles.map((e) => {
+        const l =
+          e.type === "rdv"
+            ? rdvs.find((r) => r.annee === promo && r.numero === numeroRdv(epreuvesPromo, e))
+            : notesEp.find((n) => n.annee === promo && n.epreuve === e.id);
         // Hors de ses étudiants, un·e enseignant·e ne voit que les notes publiées.
-        .map((r) => (suivi ? r : { ...r, note: r.publie_le ? r.note_publiee : null, publie_le: r.publie_le, note_publiee: r.note_publiee }));
-      return { etu, cellules, historique, rdv, depotsPublies, presentationPubliee: !!presentation?.publie_le, suivi };
+        const note = !l ? null : suivi ? l.note : l.publie_le ? l.note_publiee : null;
+        const nonPublie = suivi && !!l && l.note !== null && (l.note_publiee !== l.note || (l.commentaire_publie ?? "") !== l.commentaire);
+        return { id: e.id, note, nonPublie };
+      });
+      return { etu, cellules, historique, epreuves, depotsPublies, presentationPubliee: !!presentation?.publie_le, suivi };
     }),
   );
 
@@ -168,10 +180,7 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
     publiees: cellulesUtiles.filter((c) => c.publiee).length,
     aPublier:
       cellulesUtiles.filter((c) => c.nonPublie).length +
-      lignes
-        .filter((l) => l.suivi)
-        .flatMap((l) => l.rdv)
-        .filter(rendezVousNonPublie).length,
+      lignes.flatMap((l) => l.epreuves).filter((e) => e.nonPublie).length,
     nouveaux: cellulesUtiles.filter((c) => c.nouveau).length,
     total: cellulesUtiles.length,
   };
@@ -301,15 +310,15 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                       </span>
                     </th>
                   ))}
-                  {RENDEZ_VOUS.map((r) => (
-                    <th key={r.numero} className="px-2 py-3 text-center font-medium" title={`${r.libelle} (${pourcentage(r.poids)} de chaque note finale)`}>
-                      RDV {r.numero}
+                  {annuelles.map((e) => (
+                    <th key={e.id} className="px-2 py-3 text-center font-medium" title={`${e.libelle} (${formatPoids(e.poids)} de chaque note finale)`}>
+                      {libelleCourt(epreuvesPromo, e)}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {lignes.map(({ etu, cellules, historique, rdv, suivi }) => (
+                {lignes.map(({ etu, cellules, historique, epreuves, suivi }) => (
                   <tr key={etu.id} className="border-b border-line last:border-0">
                     <td className="px-4 py-3">
                       <Link href={`/portfolio/${etu.id}?annee=${promo}&onglet=complet`} className="font-medium hover:text-primary hover:underline">
@@ -329,25 +338,22 @@ export default async function TableauEnseignant(props: PageProps<"/enseignant">)
                         <CelluleSuivi href={`/portfolio/${etu.id}?annee=${promo}&onglet=${c.code}`} etat={cellules[c.code]} />
                       </td>
                     ))}
-                    {RENDEZ_VOUS.map((def) => {
-                      const r = rdv.find((x) => x.numero === def.numero);
-                      return (
-                        <td key={def.numero} className="px-2 py-2 text-center">
-                          <Link
-                            href={`/portfolio/${etu.id}?annee=${promo}&onglet=suivi`}
-                            className="inline-flex min-w-[56px] flex-col items-center rounded-lg border border-line px-2 py-1.5 hover:ring-2 hover:ring-primary/30"
-                          >
-                            <span className="text-sm font-semibold tabular-nums">{r?.note !== null && r?.note !== undefined ? formatNote(r.note) : "—"}</span>
-                            {suivi && r && rendezVousNonPublie(r) && <span className="text-[10px] text-slate-500">non publiée</span>}
-                          </Link>
-                        </td>
-                      );
-                    })}
+                    {epreuves.map((x) => (
+                      <td key={x.id} className="px-2 py-2 text-center">
+                        <Link
+                          href={`/portfolio/${etu.id}?annee=${promo}&onglet=suivi`}
+                          className="inline-flex min-w-[56px] flex-col items-center rounded-lg border border-line px-2 py-1.5 hover:ring-2 hover:ring-primary/30"
+                        >
+                          <span className="text-sm font-semibold tabular-nums">{x.note !== null ? formatNote(x.note) : "—"}</span>
+                          {x.nonPublie && <span className="text-[10px] text-slate-500">non publiée</span>}
+                        </Link>
+                      </td>
+                    ))}
                   </tr>
                 ))}
                 {lignes.length === 0 && (
                   <tr>
-                    <td colSpan={competences.length + 1 + RENDEZ_VOUS.length} className="px-4 py-8 text-center text-muted">
+                    <td colSpan={competences.length + 1 + annuelles.length} className="px-4 py-8 text-center text-muted">
                       {admin || tous ? "Aucun étudiant pour ce filtre." : "Aucun étudiant ne vous est affecté dans cette promotion."}
                     </td>
                   </tr>

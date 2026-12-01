@@ -15,6 +15,11 @@ import {
   evaluationsSansNote,
   enregistrerRendezVous,
   publierRendezVous,
+  enregistrerNoteEpreuve,
+  enregistrerNotation,
+  evaluationParCompetenceNotee,
+  notationCourante,
+  publierNotesEpreuves,
   historiqueCompte,
   modifierCompte,
   notifierReferent,
@@ -52,6 +57,17 @@ import {
   tousLesCodesParcours,
   enregistrerEvaluationPair,
 } from "@/lib/db";
+import {
+  ecrireSaisie,
+  epreuveCompetence,
+  epreuvesDe,
+  grilleDeCompetence,
+  normaliserNotation,
+  numeroRdv,
+  verifierNotation,
+  type CritereNotation,
+  type Malus,
+} from "@/lib/notation";
 import { analyserImport, appliquerImport, lireFichier, type LigneApercu } from "@/lib/import-etudiants";
 import { consommerJetonInscription, emailDuJetonInscription, envoyerLienConnexion } from "@/lib/lien-connexion";
 import { appliquerImportZip } from "@/lib/transfert";
@@ -67,7 +83,6 @@ import {
   libelleEvaluation,
   lireNote,
   NOTE_MAX,
-  RENDEZ_VOUS,
   MAX_TRACES_PAR_COMPETENCE,
   NIVEAUX_EVALUATION,
   TAILLE_MAX_PDF,
@@ -412,11 +427,14 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
   if (!NIVEAUX_EVALUATION.some((n) => n.code === niveau)) return { ok: false, message: "Niveau inconnu." };
   const publier = formData.get("publier") === "1";
   if (publier && niveau === "non_evalue") return { ok: false, message: "Choisissez un niveau avant de publier." };
-  // La note sur 20 accompagne obligatoirement le niveau qualitatif.
-  const note = lireNote(texte(formData, "note"));
+  // La note sur 20 accompagne obligatoirement le niveau qualitatif, si la notation de l'année
+  // comporte une épreuve « par compétence » ; sinon le niveau s'évalue sans note.
+  const noteDemandee = evaluationParCompetenceNotee(annee);
+  const note = noteDemandee ? lireNote(texte(formData, "note")) : null;
   if (note === undefined) return { ok: false, message: `La note doit être comprise entre 0 et ${NOTE_MAX}.` };
-  if (niveau !== "non_evalue" && note === null) return { ok: false, message: `Saisissez la note sur ${NOTE_MAX} : elle accompagne obligatoirement le niveau.` };
+  if (noteDemandee && niveau !== "non_evalue" && note === null) return { ok: false, message: `Saisissez la note sur ${NOTE_MAX} : elle accompagne obligatoirement le niveau.` };
   const noteRetenue = niveau === "non_evalue" ? null : note;
+  const grille = grilleDeCompetence(c, epreuveCompetence(epreuvesDe(notationCourante(), annee)));
   const resume = `${libelleEvaluation(niveau)}${noteRetenue !== null ? ` · ${formatNote(noteRetenue)}` : ""}`;
   await enregistrerEvaluation({
     etudiant_id: etudiantId,
@@ -426,7 +444,7 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
     note: noteRetenue,
     commentaire: texte(formData, "commentaire"),
     enseignant_id: u!.id,
-    grille: lirePointsSaisis(formData, c),
+    grille: lirePointsSaisis(formData, grille.criteres, grille.malus),
   });
   await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence, type: "evaluation", detail: `${resume} (brouillon)` });
   if (publier && (await publierEvaluations({ etudiantId, annee, competence }, u!.id)).length) {
@@ -445,16 +463,16 @@ export async function evaluer(_: EtatFormulaire, formData: FormData): Promise<Et
   };
 }
 
-// Points de la grille d'évaluation (un champ « grille_i » par critère, borné à ses points), en JSON.
-function lirePointsSaisis(formData: FormData, competence: Competence): string | null {
-  const grille = competence.grille ?? [];
-  if (!grille.length) return null;
-  const points = grille.map((critere, i) => {
+// Points de la grille d'évaluation (un champ « grille_i » par critère, borné à ses points) et malus
+// cochés (« malus_i »), en JSON.
+function lirePointsSaisis(formData: FormData, criteres: CritereNotation[], malus: Malus[] = []): string | null {
+  if (!criteres.length && !malus.length) return null;
+  const points = criteres.map((critere, i) => {
     const saisie = texte(formData, `grille_${i}`).replace(",", ".");
     const n = Number(saisie);
     return saisie && Number.isFinite(n) ? Math.min(Math.max(n, 0), critere.points) : null;
   });
-  return points.some((p) => p !== null) ? JSON.stringify(points) : null;
+  return ecrireSaisie({ points, malus: malus.map((_, i) => formData.get(`malus_${i}`) === "1") });
 }
 
 // Évaluation par les pairs : l'étudiant·e évaluateur·rice donne un niveau et un commentaire (et
@@ -473,7 +491,9 @@ export async function evaluerPairAction(_: EtatFormulaire, formData: FormData): 
   if (!NIVEAUX_EVALUATION.some((n) => n.code === niveau) || niveau === "non_evalue") return { ok: false, message: "Choisissez un niveau." };
   const commentaire = texte(formData, "commentaire");
   if (!commentaire) return { ok: false, message: "Ajoutez un commentaire pour expliquer votre évaluation." };
-  await enregistrerEvaluationPair({ etudiant_id: etudiantId, annee, competence: code, evaluateur_id: u!.id, niveau, commentaire, grille: lirePointsSaisis(formData, c) });
+  // Les pairs remplissent la grille sans malus (le malus de présence ne les concerne pas).
+  const grillePair = grilleDeCompetence(c, epreuveCompetence(epreuvesDe(notationCourante(), annee)));
+  await enregistrerEvaluationPair({ etudiant_id: etudiantId, annee, competence: code, evaluateur_id: u!.id, niveau, commentaire, grille: lirePointsSaisis(formData, grillePair.criteres) });
   await notifier({
     destinataire_id: etudiantId,
     titre: `Évaluation par un pair : ${c.code} ${c.nomCourt} (BUT${annee})`,
@@ -484,34 +504,47 @@ export async function evaluerPairAction(_: EtatFormulaire, formData: FormData): 
   return { ok: true, message: "Évaluation enregistrée : l'étudiant·e et son référent peuvent la lire." };
 }
 
-// Rendez-vous de suivi : note sur 20 obligatoire, date et compte rendu ; brouillon ou publication.
-export async function enregistrerRendezVousAction(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
+// Épreuve notée une fois dans l'année (rendez-vous de suivi ou évaluation unique comme le classeur
+// écrit) : note sur 20 obligatoire, grille éventuelle, commentaire (et date pour un rendez-vous) ;
+// brouillon ou publication.
+export async function enregistrerEpreuveAction(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
   const u = await utilisateurCourant();
   const etudiantId = texte(formData, "etudiant");
   if (!(await suitEtudiant(u, etudiantId))) return { ok: false, message: "Vous n'êtes pas le référent de cet étudiant." };
   const annee = Number(formData.get("annee"));
-  const numero = Number(formData.get("numero"));
-  const rdv = RENDEZ_VOUS.find((r) => r.numero === numero);
-  if (!estAnneeBUT(annee) || !rdv) return { ok: false, message: "Rendez-vous invalide." };
+  const epreuves = estAnneeBUT(annee) ? epreuvesDe(notationCourante(), annee) : [];
+  const epreuve = epreuves.find((e) => e.id === texte(formData, "epreuve") && e.type !== "competence");
+  if (!epreuve) return { ok: false, message: "Épreuve inconnue : la notation a peut-être changé, rechargez la page." };
   const note = lireNote(texte(formData, "note"));
   if (note === undefined) return { ok: false, message: `La note doit être comprise entre 0 et ${NOTE_MAX}.` };
-  if (note === null) return { ok: false, message: `Saisissez la note du rendez-vous sur ${NOTE_MAX}.` };
-  const date = texte(formData, "date");
-  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, message: "Date invalide." };
-  await enregistrerRendezVous({ etudiant_id: etudiantId, annee, numero: numero as 1 | 2, date_rdv: date || null, note, commentaire: texte(formData, "commentaire"), enseignant_id: u!.id });
-  await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type: "rendez_vous", detail: `${rdv.libelle} · ${formatNote(note)} (brouillon)` });
+  if (note === null) return { ok: false, message: `Saisissez la note sur ${NOTE_MAX}.` };
+  const grille = lirePointsSaisis(formData, epreuve.criteres, epreuve.malus);
+  const commentaire = texte(formData, "commentaire");
   const publier = formData.get("publier") === "1";
-  if (publier && (await publierRendezVous({ etudiantId, annee, numero })).length) {
-    await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type: "rendez_vous_publie", detail: `${rdv.libelle} · ${formatNote(note)}` });
+  let publiee = false;
+  if (epreuve.type === "rdv") {
+    const numero = numeroRdv(epreuves, epreuve);
+    const date = texte(formData, "date");
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, message: "Date invalide." };
+    await enregistrerRendezVous({ etudiant_id: etudiantId, annee, numero: numero as 1 | 2, date_rdv: date || null, note, commentaire, enseignant_id: u!.id, grille });
+    publiee = publier && (await publierRendezVous({ etudiantId, annee, numero })).length > 0;
+  } else {
+    await enregistrerNoteEpreuve({ etudiant_id: etudiantId, annee, epreuve: epreuve.id, note, commentaire, grille, enseignant_id: u!.id });
+    publiee = publier && (await publierNotesEpreuves({ etudiantId, annee, epreuve: epreuve.id })).length > 0;
+  }
+  const type = epreuve.type === "rdv" ? "rendez_vous" : "epreuve";
+  await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type, detail: `${epreuve.libelle} · ${formatNote(note)} (brouillon)` });
+  if (publiee) {
+    await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type: `${type}_publie`, detail: `${epreuve.libelle} · ${formatNote(note)}` });
     await notifier({
       destinataire_id: etudiantId,
-      titre: `${rdv.libelle} : note publiée (BUT${annee})`,
+      titre: `${epreuve.libelle} : note publiée (BUT${annee})`,
       detail: `${formatNote(note)} · par ${u!.prenom} ${u!.nom}`,
       lien: `/portfolio/${etudiantId}?annee=${annee}&onglet=suivi`,
     });
   }
   refresh();
-  return { ok: true, message: publier ? "Rendez-vous publié : l'étudiant·e voit la note." : "Brouillon enregistré, non visible par l'étudiant·e." };
+  return { ok: true, message: publier ? "Note publiée : l'étudiant·e peut la consulter." : "Brouillon enregistré, non visible par l'étudiant·e." };
 }
 
 // Publie d'un coup tous les brouillons d'une année pour un étudiant.
@@ -523,12 +556,16 @@ export async function publierAnnee(_: EtatFormulaire, formData: FormData): Promi
   const sansNote = await evaluationsSansNote(etudiantId, annee);
   const publiees = await publierEvaluations({ etudiantId, annee }, u!.id);
   const rdvPublies = await publierRendezVous({ etudiantId, annee });
-  const n = publiees.length + rdvPublies.length;
+  const epreuvesPubliees = await publierNotesEpreuves({ etudiantId, annee });
+  const n = publiees.length + rdvPublies.length + epreuvesPubliees.length;
+  const epreuves = epreuvesDe(notationCourante(), annee);
+  const libelleRdv = (numero: number) => epreuves.filter((e) => e.type === "rdv")[numero - 1]?.libelle ?? `Rendez-vous ${numero}`;
   const alerte = sansNote.length ? ` Non publiée(s) faute de note : ${sansNote.join(", ")}.` : "";
   if (n === 0) return { ok: !sansNote.length, message: `Aucun brouillon publié.${alerte}` };
   const elements = [
-    ...publiees.map((p) => `${p.competence} : ${libelleEvaluation(p.niveau)} (${formatNote(p.note)})`),
-    ...rdvPublies.map((r) => `RDV ${r.numero} : ${formatNote(r.note)}`),
+    ...publiees.map((p) => `${p.competence} : ${libelleEvaluation(p.niveau)}${p.note !== null ? ` (${formatNote(p.note)})` : ""}`),
+    ...rdvPublies.map((r) => `${libelleRdv(r.numero)} : ${formatNote(r.note)}`),
+    ...epreuvesPubliees.map((x) => `${epreuves.find((e) => e.id === x.epreuve)?.libelle ?? x.epreuve} : ${formatNote(x.note)}`),
   ];
   await journaliser({ etudiant_id: etudiantId, acteur_id: u!.id, annee, competence: null, type: "evaluation_publiee", detail: `${elements.join(" · ")} (BUT${annee})` });
   const etudiantPublie = publiees.length ? await getUtilisateur(etudiantId) : undefined;
@@ -539,7 +576,7 @@ export async function publierAnnee(_: EtatFormulaire, formData: FormData): Promi
         ? `${n} notes publiées (BUT${annee})`
         : publiees.length
           ? `Évaluation publiée : ${publiees[0].competence} ${etudiantPublie ? (competenceParCode(referentielDe(etudiantPublie), publiees[0].competence, etudiantPublie.parcours)?.nomCourt ?? "") : ""} (BUT${annee})`
-          : `Rendez-vous de suivi ${rdvPublies[0].numero} : note publiée (BUT${annee})`,
+          : `${rdvPublies.length ? libelleRdv(rdvPublies[0].numero) : (epreuves.find((e) => e.id === epreuvesPubliees[0].epreuve)?.libelle ?? "Épreuve")} : note publiée (BUT${annee})`,
     detail: `${elements.join(" · ")} · par ${u!.prenom} ${u!.nom}`,
     lien: n > 1 || !publiees.length ? `/portfolio/${etudiantId}?annee=${annee}&onglet=suivi` : `/portfolio/${etudiantId}?annee=${annee}&onglet=${publiees[0].competence}`,
   });
@@ -968,3 +1005,30 @@ export async function archivageGroupe(_: EtatArchivage, formData: FormData): Pro
   return { ok: false, message: "Opération inconnue." };
 }
 
+
+// ---------- Notation (administrateur) ----------
+
+// Enregistre la notation (épreuves, poids, grilles par année de BUT) envoyée en JSON par la page
+// /admin/notation, ou rétablit le barème par défaut. Les notes déjà saisies sont conservées : la
+// note finale est recalculée avec les nouveaux poids.
+export async function enregistrerNotationAction(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
+  const u = await utilisateurCourant();
+  if (!estAdmin(u)) return { ok: false, message: "Réservé à l'administrateur." };
+  if (formData.get("reinitialiser") === "1") {
+    await enregistrerNotation(null, u!.id);
+    refresh();
+    return { ok: true, message: "Barème par défaut rétabli." };
+  }
+  let brut: unknown;
+  try {
+    brut = JSON.parse(String(formData.get("notation") ?? ""));
+  } catch {
+    return { ok: false, message: "Réglages illisibles : rechargez la page et recommencez." };
+  }
+  const notation = normaliserNotation(brut);
+  const erreur = verifierNotation(notation);
+  if (erreur) return { ok: false, message: erreur };
+  await enregistrerNotation(notation, u!.id);
+  refresh();
+  return { ok: true, message: "Notation enregistrée : les notes finales sont recalculées avec ces réglages." };
+}

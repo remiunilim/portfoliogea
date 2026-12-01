@@ -9,6 +9,7 @@ import {
   getCommentaires,
   getDepots,
   getRendezVous,
+  getNotesEpreuves,
   getDerniereConsultation,
   getDernieresModifsEtudiant,
   getEvaluations,
@@ -63,6 +64,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
     traces: await getTraces(etudiantId),
     evaluations: await getEvaluations(etudiantId),
     rendezVous: await getRendezVous(etudiantId),
+    notesEpreuves: await getNotesEpreuves(etudiantId),
     depots,
     commentaires: await getCommentaires(etudiantId),
     journal: enseignant

@@ -118,7 +118,7 @@ function CarteCompetence({ refCode, section, competence: c }: { refCode: string;
           {annees.join(", ")} · {c.composantes.length} composante{c.composantes.length > 1 ? "s" : ""} · {nbAc} AC
         </span>
         <span className={`rounded-full px-2 py-0.5 text-xs ${c.grille?.length ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-500"}`}>
-          {c.grille?.length ? `grille : ${c.grille.length} critères, ${totalPointsGrille(c.grille)} pts` : "sans grille"}
+          {c.grille?.length ? `grille : ${c.grille.length} critères, ${totalPointsGrille(c.grille)} pts` : "grille de la notation"}
         </span>
         <span className="text-xs text-primary group-open:hidden">Modifier</span>
       </summary>

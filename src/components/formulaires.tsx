@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import {
   commenterAction,
   deposerTrace,
-  enregistrerRendezVousAction,
+  enregistrerEpreuveAction,
   evaluer,
   evaluerPairAction,
   lireCommentaires,
@@ -19,7 +19,8 @@ import {
   supprimerTraceAction,
   type EtatFormulaire,
 } from "@/app/actions";
-import { NIVEAUX_EVALUATION, NOTE_MAX, noteProposeeGrille, totalPointsGrille, type CritereGrille } from "@/lib/referentiel";
+import { NIVEAUX_EVALUATION, NOTE_MAX } from "@/lib/referentiel";
+import { noteProposee, totalCriteres, type CritereNotation, type Malus, type NiveauCritere, type SaisieGrille, type TypeEpreuve } from "@/lib/notation";
 
 type AC = { code: string; libelle: string };
 const aujourdHui = () => new Date().toISOString().slice(0, 10);
@@ -54,50 +55,126 @@ function ChampsAcEtDate({ acs, coches = [], date = "" }: { acs: AC[]; coches?: s
   );
 }
 
-// Grille d'évaluation de la compétence : points par critère, total et note proposée sur 20.
-// « onNote » reporte la note proposée dans le champ de note (enseignant·e).
-function ChampsGrille({ grille, points, onNote }: { grille: CritereGrille[]; points: (number | null)[]; onNote?: (note: number) => void }) {
-  const [saisies, setSaisies] = useState(points.map((p) => (p === null ? "" : String(p).replace(".", ","))));
-  if (!grille.length) return null;
-  const valeurs = saisies.map((s, i) => {
-    const n = Number(s.replace(",", "."));
-    return s.trim() && Number.isFinite(n) ? Math.min(Math.max(n, 0), grille[i].points) : null;
+const nombreFr = (n: number) => String(n).replace(".", ",");
+const bornes = (n: NiveauCritere) => (n.min === n.max ? nombreFr(n.min) : `${nombreFr(n.min)} à ${nombreFr(n.max)}`);
+
+// Grille d'évaluation : points par critère (avec les niveaux décrits par l'administrateur), malus,
+// total et note proposée sur 20. « onNote » reporte la note proposée dans le champ de note.
+function ChampsGrille({
+  criteres,
+  malus = [],
+  saisie,
+  onNote,
+}: {
+  criteres: CritereNotation[];
+  malus?: Malus[];
+  saisie: SaisieGrille;
+  onNote?: (note: number) => void;
+}) {
+  const [saisies, setSaisies] = useState(criteres.map((_, i) => (saisie.points[i] === null || saisie.points[i] === undefined ? "" : nombreFr(saisie.points[i]!))));
+  const [coches, setCoches] = useState(malus.map((_, i) => !!saisie.malus[i]));
+  if (!criteres.length && !malus.length) return null;
+  const valeurs = saisies.map((v, i) => {
+    const n = Number(v.replace(",", "."));
+    return v.trim() && Number.isFinite(n) ? Math.min(Math.max(n, 0), criteres[i].points) : null;
   });
-  const total = totalPointsGrille(grille);
-  const somme = valeurs.reduce<number>((s, v) => s + (v ?? 0), 0);
-  const proposee = noteProposeeGrille(valeurs, grille);
+  const total = totalCriteres(criteres);
+  const somme = valeurs.reduce<number>((t, v) => t + (v ?? 0), 0);
+  const proposee = noteProposee({ points: valeurs, malus: coches }, criteres, malus);
+  const fixer = (i: number, v: string) => setSaisies((l) => l.map((x, j) => (j === i ? v : x)));
   return (
     <fieldset className="rounded-md border border-line p-3">
       <legend className="px-1 text-sm font-medium">Grille d&apos;évaluation</legend>
-      <div className="space-y-1.5">
-        {grille.map((c, i) => (
-          <label key={i} className="flex items-center justify-between gap-2 text-sm">
-            <span className="leading-tight">{c.libelle}</span>
-            <span className="flex shrink-0 items-center gap-1">
-              <input
-                name={`grille_${i}`}
-                inputMode="decimal"
-                value={saisies[i]}
-                onChange={(e) => setSaisies((s) => s.map((v, j) => (j === i ? e.target.value : v)))}
-                aria-label={`Points pour « ${c.libelle} »`}
-                className="w-14 rounded-md border border-line bg-surface px-2 py-1 text-right text-sm"
-              />
-              <span className="w-10 text-xs text-muted">/ {String(c.points).replace(".", ",")}</span>
+      <div className="space-y-3">
+        {criteres.map((c, i) => {
+          const niveaux = c.niveaux ?? [];
+          const v = valeurs[i];
+          const atteint = v === null ? undefined : niveaux.find((n) => v >= n.min && v <= n.max);
+          return (
+            <div key={i}>
+              <label className="flex items-center justify-between gap-2 text-sm">
+                <span className="font-medium leading-tight">{c.libelle}</span>
+                <span className="flex shrink-0 items-center gap-1">
+                  <input
+                    name={`grille_${i}`}
+                    inputMode="decimal"
+                    value={saisies[i]}
+                    onChange={(e) => fixer(i, e.target.value)}
+                    aria-label={`Points pour « ${c.libelle} »`}
+                    className="w-14 rounded-md border border-line bg-surface px-2 py-1 text-right text-sm"
+                  />
+                  <span className="w-10 text-xs text-muted">/ {nombreFr(c.points)}</span>
+                </span>
+              </label>
+              {niveaux.length > 0 && (
+                <>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {niveaux.map((n, j) => (
+                      <button
+                        key={j}
+                        type="button"
+                        // Un niveau à valeur unique (ex. « Un peu : 2 ») remplit directement les points.
+                        onClick={() => n.min === n.max && fixer(i, nombreFr(n.min))}
+                        title={n.descriptif}
+                        className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                          atteint === n ? "border-primary bg-primary-soft text-primary" : "border-line text-muted hover:bg-background"
+                        } ${n.min === n.max ? "" : "cursor-help"}`}
+                      >
+                        {n.libelle} · {bornes(n)}
+                      </button>
+                    ))}
+                  </div>
+                  {atteint?.descriptif && <p className="mt-1 text-xs text-muted">{atteint.descriptif}</p>}
+                  <details className="mt-1">
+                    <summary className="cursor-pointer text-[11px] text-primary">Descriptifs des niveaux</summary>
+                    <ul className="mt-1 space-y-1 text-xs text-muted">
+                      {niveaux.map((n, j) => (
+                        <li key={j}>
+                          <strong className="text-foreground">
+                            {n.libelle} ({bornes(n)})
+                          </strong>{" "}
+                          : {n.descriptif}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </>
+              )}
+            </div>
+          );
+        })}
+        {malus.map((m, i) => (
+          <label key={`m${i}`} className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              name={`malus_${i}`}
+              value="1"
+              checked={coches[i]}
+              onChange={(e) => setCoches((l) => l.map((x, j) => (j === i ? e.target.checked : x)))}
+              className="mt-0.5 accent-[var(--primary)]"
+            />
+            <span>
+              {m.libelle} <span className="text-red-700">(−{nombreFr(m.points)} pt{m.points > 1 ? "s" : ""})</span>
             </span>
           </label>
         ))}
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-sm">
         <span>
-          Total : <strong className="tabular-nums">{String(somme).replace(".", ",")}</strong> / {String(total).replace(".", ",")}
+          {criteres.length > 0 && (
+            <>
+              Total : <strong className="tabular-nums">{nombreFr(somme)}</strong> / {nombreFr(total)}
+            </>
+          )}
           {proposee !== null && (
             <span className="text-muted">
               {" "}
-              → <strong className="text-foreground">{String(proposee).replace(".", ",")}</strong> / {NOTE_MAX}
+              → <strong className="text-foreground">{nombreFr(proposee)}</strong> / {NOTE_MAX}
+              {coches.some(Boolean) && " (malus déduit)"}
             </span>
           )}
         </span>
-        {onNote && (
+        {onNote && criteres.length > 0 && (
           <button
             type="button"
             disabled={proposee === null}
@@ -350,12 +427,21 @@ export function EditionTrace(props: { traceId: string; titre: string; descriptio
 // ---------- Évaluation (enseignant) ----------
 
 export function FormEvaluation(
-  props: Cellule & { niveau: string; note: number | null; commentaire: string; grille: CritereGrille[]; points: (number | null)[] },
+  props: Cellule & {
+    niveau: string;
+    note: number | null;
+    commentaire: string;
+    criteres: CritereNotation[];
+    malus: Malus[];
+    saisie: SaisieGrille;
+    // Intitulé de l'épreuve « par compétence » de l'année (ex. « Oral final ») ; null = pas de note cette année.
+    epreuve: string | null;
+  },
 ) {
   const [etat, action, enCours] = useActionConservee(evaluer, null);
   const [niveau, setNiveau] = useState(props.niveau);
   const [note, setNote] = useState(props.note !== null ? String(props.note).replace(".", ",") : "");
-  const evalue = niveau !== "non_evalue";
+  const evalue = niveau !== "non_evalue" && props.epreuve !== null;
   return (
     <form onSubmit={action} className="space-y-3">
       <ChampsCellule {...props} />
@@ -375,10 +461,13 @@ export function FormEvaluation(
           </label>
         ))}
       </fieldset>
-      <ChampsGrille grille={props.grille} points={props.points} onNote={(n) => setNote(String(n).replace(".", ","))} />
+      {props.epreuve !== null && (
+        <ChampsGrille criteres={props.criteres} malus={props.malus} saisie={props.saisie} onNote={(n) => setNote(String(n).replace(".", ","))} />
+      )}
+      {props.epreuve !== null && (
       <label className="block">
         <span className="mb-1 block text-sm font-medium">
-          Note sur {NOTE_MAX} {evalue && <span className="text-red-700">*</span>}
+          Note sur {NOTE_MAX} · {props.epreuve} {evalue && <span className="text-red-700">*</span>}
         </span>
         <span className="flex items-center gap-2">
           <input
@@ -398,6 +487,7 @@ export function FormEvaluation(
         </span>
         {evalue && <span className="mt-1 block text-xs text-muted">Obligatoire : la note accompagne le niveau qualitatif.</span>}
       </label>
+      )}
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Commentaire</span>
         <textarea name="commentaire" rows={5} defaultValue={props.commentaire} className={champ} placeholder="Points forts, axes de progrès, éléments attendus…" />
@@ -416,7 +506,7 @@ export function FormEvaluation(
 }
 
 // Évaluation par un pair (étudiant·e évaluateur·rice) : niveau, commentaire, grille éventuelle, sans note.
-export function FormEvaluationPair(props: Cellule & { niveau: string; commentaire: string; grille: CritereGrille[]; points: (number | null)[] }) {
+export function FormEvaluationPair(props: Cellule & { niveau: string; commentaire: string; criteres: CritereNotation[]; saisie: SaisieGrille }) {
   const [etat, action, enCours] = useActionConservee(evaluerPairAction, null);
   return (
     <form onSubmit={action} className="space-y-3">
@@ -430,7 +520,7 @@ export function FormEvaluationPair(props: Cellule & { niveau: string; commentair
           </label>
         ))}
       </fieldset>
-      <ChampsGrille grille={props.grille} points={props.points} />
+      <ChampsGrille criteres={props.criteres} saisie={props.saisie} />
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Commentaire *</span>
         <textarea
@@ -452,25 +542,36 @@ export function FormEvaluationPair(props: Cellule & { niveau: string; commentair
   );
 }
 
-export function FormRendezVous(props: {
+// Épreuve notée une fois dans l'année : rendez-vous de suivi (avec date et compte rendu) ou
+// évaluation unique (ex. classeur écrit).
+export function FormEpreuve(props: {
   etudiantId: string;
   annee: number;
-  numero: number;
+  epreuve: string;
+  type: TypeEpreuve;
   date: string | null;
   note: number | null;
   commentaire: string;
+  criteres: CritereNotation[];
+  malus: Malus[];
+  saisie: SaisieGrille;
 }) {
-  const [etat, action, enCours] = useActionConservee(enregistrerRendezVousAction, null);
+  const [etat, action, enCours] = useActionConservee(enregistrerEpreuveAction, null);
+  const [note, setNote] = useState(props.note !== null ? String(props.note).replace(".", ",") : "");
+  const rdv = props.type === "rdv";
   return (
     <form onSubmit={action} className="space-y-3">
       <input type="hidden" name="etudiant" value={props.etudiantId} />
       <input type="hidden" name="annee" value={props.annee} />
-      <input type="hidden" name="numero" value={props.numero} />
+      <input type="hidden" name="epreuve" value={props.epreuve} />
+      <ChampsGrille criteres={props.criteres} malus={props.malus} saisie={props.saisie} onNote={(n) => setNote(String(n).replace(".", ","))} />
       <div className="flex flex-wrap gap-3">
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium">Date</span>
-          <input type="date" name="date" defaultValue={props.date ?? ""} className={`${champ} w-auto`} />
-        </label>
+        {rdv && (
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">Date</span>
+            <input type="date" name="date" defaultValue={props.date ?? ""} className={`${champ} w-auto`} />
+          </label>
+        )}
         <label className="block">
           <span className="mb-1 block text-sm font-medium">
             Note sur {NOTE_MAX} <span className="text-red-700">*</span>
@@ -481,7 +582,8 @@ export function FormRendezVous(props: {
               inputMode="decimal"
               pattern="\d{1,2}([.,]\d{1,2})?"
               required
-              defaultValue={props.note !== null ? String(props.note).replace(".", ",") : ""}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
               placeholder="ex. 14"
               title={`Nombre entre 0 et ${NOTE_MAX}, virgule acceptée`}
               className={`${champ} w-24`}
@@ -491,8 +593,14 @@ export function FormRendezVous(props: {
         </label>
       </div>
       <label className="block">
-        <span className="mb-1 block text-sm font-medium">Compte rendu</span>
-        <textarea name="commentaire" rows={4} defaultValue={props.commentaire} className={champ} placeholder="Points abordés, progrès, objectifs pour la suite…" />
+        <span className="mb-1 block text-sm font-medium">{rdv ? "Compte rendu" : "Commentaire"}</span>
+        <textarea
+          name="commentaire"
+          rows={4}
+          defaultValue={props.commentaire}
+          className={champ}
+          placeholder={rdv ? "Points abordés, conseils donnés, objectifs pour la suite…" : "Points forts, axes de progrès…"}
+        />
       </label>
       <div className="flex flex-wrap items-center gap-2">
         <button className={boutonSecondaire} disabled={enCours}>
