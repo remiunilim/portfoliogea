@@ -43,7 +43,15 @@ async function main() {
 
   // ---- ERP (lecture seule) ----
   const erp = new DatabaseSync(BASE_ERP, { readOnly: true });
-  const enseignantsErp = erp.prepare("SELECT id, nom, prenom, email, actif FROM enseignants").all();
+  // Adresse d'un enseignant : celle de sa fiche, sinon l'identifiant de son compte ERP (même règle que la liaison).
+  const enseignantsErp = erp
+    .prepare(
+      `SELECT t.id, t.nom, t.prenom, t.actif,
+              CASE WHEN t.email LIKE '%_@_%' THEN t.email ELSE
+                (SELECT c.identifiant FROM comptes c WHERE c.enseignant_id = t.id AND c.actif = 1 AND c.identifiant LIKE '%_@_%' ORDER BY c.id LIMIT 1) END AS email
+       FROM enseignants t`,
+    )
+    .all();
   const ensParId = new Map(enseignantsErp.map((e) => [e.id, e]));
   const etudiantsErp = erp
     .prepare(
@@ -75,7 +83,7 @@ async function main() {
   const nomEns = (e) => (e ? `${e.prenom} ${e.nom}` : "—");
   const sansCourriel = [];
   const sansTuteur = [];
-  const tuteurSansCourriel = [];
+  const tuteurSansCourriel = new Map();
   const tuteurInactif = [];
   const sansCompteFolio = [];
   const referentDifferent = [];
@@ -93,7 +101,7 @@ async function main() {
 
     if (!courrielValide(email)) sansCourriel.push(nomEtu(e));
     if (!tuteur) sansTuteur.push(nomEtu(e));
-    else if (!emailTuteur) tuteurSansCourriel.push(`${nomEtu(e)} → ${nomEns(tuteur)}`);
+    else if (!emailTuteur) tuteurSansCourriel.set(nomEns(tuteur), (tuteurSansCourriel.get(nomEns(tuteur)) ?? 0) + 1);
     else if (!tuteur.actif) tuteurInactif.push(`${nomEtu(e)} → ${nomEns(tuteur)} (désactivé dans l'ERP)`);
 
     const compte = email ? folioParEmail.get(email) : undefined;
@@ -146,7 +154,10 @@ async function main() {
 
   liste("Étudiant·e·s sans courriel dans l'ERP", sansCourriel);
   liste("Étudiant·e·s sans tuteur·rice dans l'ERP", sansTuteur);
-  liste("Tuteur·rice sans courriel dans l'ERP", tuteurSansCourriel);
+  liste(
+    "Tuteur·rice·s sans adresse dans l'ERP (ni sur la fiche enseignant, ni comme identifiant de compte) : leurs étudiant·e·s n'ont pas de référent",
+    [...tuteurSansCourriel].map(([t, n]) => `${t} (${n} étudiant·e${n > 1 ? "·s" : ""})`),
+  );
   liste("Tuteur·rice désactivé·e dans l'ERP", tuteurInactif);
   liste("Tuteur·rice·s sans compte enseignant actif dans Folio", tuteursSansCompte);
   liste("Étudiant·e·s de l'ERP sans compte Folio", sansCompteFolio);
