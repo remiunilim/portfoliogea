@@ -35,6 +35,8 @@ export type Utilisateur = {
   evaluateur: number;
   // Étudiant·e évaluateur·rice chargé·e d'évaluer ce portfolio (évaluation par les pairs).
   evaluateur_id: string | null;
+  // Dernière ouverture de session (ISO, UTC) ; null = jamais connecté·e depuis la mise en place.
+  derniere_connexion?: string | null;
 };
 
 export type PreferenceCourriel = "immediat" | "quotidien" | "aucun";
@@ -401,6 +403,13 @@ async function creerSchema(pool: Pool) {
   await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS evaluateur_id VARCHAR(64)");
   // Compte tenu par l'ERP GEA (src/lib/liaison-erp.ts) : mis à jour à chaque synchronisation, désactivé s'il en disparaît.
   await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS source_erp TINYINT NOT NULL DEFAULT 0");
+  // Date de la dernière connexion (lien par mail, passage depuis l'ERP, inscription, démo), notée à
+  // chaque ouverture de session. Au premier passage, reprise des sessions encore ouvertes (7 derniers
+  // jours environ) : seul historique disponible avant cette colonne.
+  await pool.query("ALTER TABLE utilisateurs ADD COLUMN IF NOT EXISTS derniere_connexion VARCHAR(32)");
+  await pool.query(
+    "UPDATE utilisateurs u JOIN (SELECT utilisateur_id, MAX(cree_le) AS d FROM sessions GROUP BY utilisateur_id) s ON s.utilisateur_id = u.id SET u.derniere_connexion = s.d WHERE u.derniere_connexion IS NULL",
+  );
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS acs TEXT");
   await pool.query("ALTER TABLE traces ADD COLUMN IF NOT EXISTS date_realisation VARCHAR(10)");
   await pool.query("ALTER TABLE evaluations ADD COLUMN IF NOT EXISTS grille TEXT");
@@ -478,6 +487,7 @@ export async function enregistrerSession(jetonHash: string, utilisateurId: strin
     maintenant(),
     expireLe,
   ]);
+  await pool.query("UPDATE utilisateurs SET derniere_connexion = ? WHERE id = ?", [maintenant(), utilisateurId]);
 }
 
 export async function utilisateurDeSession(jetonHash: string): Promise<Utilisateur | undefined> {

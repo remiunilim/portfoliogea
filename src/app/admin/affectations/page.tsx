@@ -3,9 +3,10 @@ import { EnTete } from "@/components/EnTete";
 import { FormAjoutEnseignant, FormAjoutEtudiant, FormImport } from "@/components/admin";
 import { affecterReferent, definirEnvoiMailsActifAction, definirParcoursActifAction } from "@/app/actions";
 import Link from "next/link";
-import { parcoursMasques, tousLesReferentiels, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants } from "@/lib/db";
+import { parcoursMasques, tousLesReferentiels, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants, type Utilisateur } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
 import { ANNEES } from "@/lib/referentiel";
+import { derniereConnexion } from "@/lib/affichage";
 
 // Gestion des étudiants (import, ajout) et des affectations aux référents (réservé à l'administrateur).
 export default async function Affectations() {
@@ -109,11 +110,13 @@ export default async function Affectations() {
           </section>
         </div>
 
+        <DernieresConnexions comptes={[...enseignants, ...etudiants]} />
+
         <h2 className="mb-1 text-lg font-semibold">Affectations</h2>
         <p className="mb-3 text-xs text-muted">Cliquez sur un nom (enseignant ou étudiant) pour modifier, désactiver ou supprimer le compte.</p>
         <div className="mb-4 flex flex-wrap gap-2 text-sm">
           {enseignants.map((e) => (
-            <Link key={e.id} href={`/admin/comptes/${e.id}`} className="rounded-full border border-line bg-surface px-3 py-1 hover:border-primary hover:bg-primary-soft">
+            <Link key={e.id} href={`/admin/comptes/${e.id}`} title={derniereConnexion(e.derniere_connexion)} className="rounded-full border border-line bg-surface px-3 py-1 hover:border-primary hover:bg-primary-soft">
               {e.prenom} {e.nom}
               {e.role === "admin" && " (admin)"} · <strong>{nbSuivis(e.id)}</strong> étudiant{nbSuivis(e.id) > 1 ? "s" : ""}
             </Link>
@@ -145,7 +148,7 @@ export default async function Affectations() {
                             {e.nom} {e.prenom}
                           </Link>
                           <div className="text-xs text-muted">
-                            {[e.parcours, e.groupe, e.email.endsWith(".a-renseigner") ? "email à renseigner" : e.email].filter(Boolean).join(" · ")}
+                            {[e.parcours, e.groupe, e.email.endsWith(".a-renseigner") ? "email à renseigner" : e.email, derniereConnexion(e.derniere_connexion)].filter(Boolean).join(" · ")}
                           </div>
                         </td>
                         <td className="px-4 py-2.5">
@@ -187,7 +190,7 @@ export default async function Affectations() {
                     <Link href={`/admin/comptes/${d.id}`} className="font-medium hover:text-primary hover:underline">
                       {d.nom} {d.prenom}
                     </Link>
-                    <span className="text-muted"> · {d.role === "etudiant" ? `étudiant·e, BUT${d.annee_but}` : "enseignant·e"}</span>
+                    <span className="text-muted"> · {d.role === "etudiant" ? `étudiant·e, BUT${d.annee_but}` : "enseignant·e"} · {derniereConnexion(d.derniere_connexion)}</span>
                   </span>
                   <Link href={`/admin/comptes/${d.id}`} className="text-xs text-primary hover:underline">
                     Réactiver ou supprimer
@@ -199,5 +202,34 @@ export default async function Affectations() {
         )}
       </main>
     </>
+  );
+}
+
+// Comptes actifs, du plus récemment connecté au jamais connecté (liste repliée par défaut).
+function DernieresConnexions({ comptes }: { comptes: Utilisateur[] }) {
+  const tries = [...comptes].sort((x, y) => (y.derniere_connexion ?? "").localeCompare(x.derniere_connexion ?? "") || x.nom.localeCompare(y.nom));
+  const connectes = comptes.filter((c) => c.derniere_connexion).length;
+  return (
+    <details className="mb-6 rounded-xl border border-line bg-surface">
+      <summary className="cursor-pointer px-4 py-3 font-semibold">
+        Dernières connexions{" "}
+        <span className="text-sm font-normal text-muted">
+          ({connectes} compte{connectes > 1 ? "s" : ""} sur {comptes.length} connecté{connectes > 1 ? "s" : ""} au moins une fois)
+        </span>
+      </summary>
+      <ul className="max-h-96 divide-y divide-line overflow-y-auto border-t border-line text-sm">
+        {tries.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+            <span>
+              <Link href={`/admin/comptes/${c.id}`} className="font-medium hover:text-primary hover:underline">
+                {c.nom} {c.prenom}
+              </Link>
+              <span className="text-muted"> · {c.role === "etudiant" ? `BUT${c.annee_but}${c.parcours ? ` ${c.parcours}` : ""}` : c.role === "admin" ? "administrateur" : "enseignant·e"}</span>
+            </span>
+            <span className={c.derniere_connexion ? "text-muted" : "text-amber-800"}>{c.derniere_connexion ? derniereConnexion(c.derniere_connexion).replace("dernière connexion ", "") : "jamais connecté·e"}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

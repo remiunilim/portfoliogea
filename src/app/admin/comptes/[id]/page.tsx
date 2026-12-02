@@ -4,6 +4,7 @@ import { EnTete } from "@/components/EnTete";
 import { FormActivation, FormModifierCompte, FormSuppression } from "@/components/admin";
 import { getUtilisateur, historiqueCompte, listerEnseignants, listerEvaluateursPairs, parcoursProposes, tousLesReferentiels } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
+import { derniereConnexion } from "@/lib/affichage";
 
 // Fiche d'un compte : modification, désactivation, suppression (administrateur).
 export default async function FicheCompte(props: PageProps<"/admin/comptes/[id]">) {
@@ -38,6 +39,7 @@ export default async function FicheCompte(props: PageProps<"/admin/comptes/[id]"
             <p className="text-sm text-muted">
               {etudiant ? `Étudiant·e · BUT${compte.annee_but}` : compte.role === "admin" ? "Enseignant·e administrateur" : "Enseignant·e"} · {resume}
             </p>
+            <p className="text-sm text-muted first-letter:uppercase">{derniereConnexion(compte.derniere_connexion)}</p>
           </div>
           <div className="flex items-center gap-2">
             {!compte.actif && <span className="rounded-full bg-slate-200 px-3 py-1 text-xs font-medium text-slate-700">Compte désactivé</span>}

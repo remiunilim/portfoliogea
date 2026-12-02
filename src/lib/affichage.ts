@@ -58,6 +58,11 @@ export function dateRelative(iso: string) {
   return formatDateHeure.format(new Date(iso));
 }
 
+// Dernière connexion d'un compte (pages d'administration).
+export function derniereConnexion(iso: string | null | undefined) {
+  return iso ? `dernière connexion ${dateRelative(iso)}` : "jamais connecté·e";
+}
+
 export function taille(octets: number) {
   return octets < 1024 * 1024 ? `${Math.max(1, Math.round(octets / 1024))} Ko` : `${(octets / 1024 / 1024).toFixed(1)} Mo`;
 }
