@@ -143,5 +143,5 @@ export const GUIDE_ARGUMENTAIRE = [
   { etape: "Transfert", question: "Comment réutiliser cet apprentissage ailleurs ? Que devrais-je adapter ?" },
 ];
 
-export const MAX_TRACES_PAR_COMPETENCE = 3;
+export const MAX_TRACES_PAR_COMPETENCE = 4;
 export const TAILLE_MAX_PDF = 10 * 1024 * 1024;

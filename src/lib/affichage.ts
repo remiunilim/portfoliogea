@@ -45,6 +45,21 @@ const formatDateHeure = new Intl.DateTimeFormat("fr-FR", {
   minute: "2-digit",
 });
 
+// Date du jour à Paris, au format AAAA-MM-JJ (comparée à la date limite des argumentaires).
+export function aujourdhuiParis(): string {
+  return new Intl.DateTimeFormat("fr-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+
+// Argumentaires modifiables (même publiés) jusqu'à la date limite incluse ; sans date limite, toujours.
+export function argumentairesOuverts(limite: string | null): boolean {
+  return !limite || aujourdhuiParis() <= limite;
+}
+
+// « 14 juin 2027 » pour une date AAAA-MM-JJ (midi, pour ne pas changer de jour avec le fuseau).
+export function dateJour(jour: string) {
+  return formatDate.format(new Date(`${jour}T12:00:00`));
+}
+
 export function dateCourte(iso: string) {
   return formatDate.format(new Date(iso));
 }

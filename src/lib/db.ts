@@ -1502,6 +1502,26 @@ export async function definirEnvoiMailsActif(actif: boolean) {
   );
 }
 
+const CLE_DATE_LIMITE_ARGUMENTAIRES = "date_limite_argumentaires";
+
+// Dernier jour (AAAA-MM-JJ, inclus) où les étudiant·e·s peuvent modifier leurs argumentaires, même
+// publiés ; null : pas de date limite. Réglée par l'administrateur (page Étudiants et affectations).
+export async function dateLimiteArgumentaires(): Promise<string | null> {
+  const pool = await obtenirPool();
+  const [lignes] = await pool.query("SELECT valeur FROM parametres WHERE cle = ?", [CLE_DATE_LIMITE_ARGUMENTAIRES]);
+  const v = (lignes as { valeur: string }[])[0]?.valeur ?? "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+}
+
+export async function definirDateLimiteArgumentaires(jour: string | null) {
+  const pool = await obtenirPool();
+  if (!jour) {
+    await pool.query("DELETE FROM parametres WHERE cle = ?", [CLE_DATE_LIMITE_ARGUMENTAIRES]);
+    return;
+  }
+  await pool.query(`INSERT INTO parametres (cle, valeur) VALUES (?, ?) ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)`, [CLE_DATE_LIMITE_ARGUMENTAIRES, jour]);
+}
+
 // ---------- Connexion par lien envoyé par mail ----------
 // Le jeton en clair (32 octets aléatoires) part dans le lien du courriel ; seul son hachage SHA-256
 // est stocké ici, à usage unique et valable 20 minutes (voir src/lib/lien-connexion.ts).

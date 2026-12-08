@@ -1,12 +1,12 @@
 import { redirect } from "next/navigation";
 import { EnTete } from "@/components/EnTete";
 import { FormAjoutEnseignant, FormAjoutEtudiant, FormImport } from "@/components/admin";
-import { affecterReferent, definirEnvoiMailsActifAction, definirParcoursActifAction } from "@/app/actions";
+import { affecterReferent, definirDateLimiteArgumentairesAction, definirEnvoiMailsActifAction, definirParcoursActifAction } from "@/app/actions";
 import Link from "next/link";
-import { parcoursMasques, tousLesReferentiels, parcoursProposes, compterCourrielsEnAttente, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants, type Utilisateur } from "@/lib/db";
+import { parcoursMasques, tousLesReferentiels, parcoursProposes, compterCourrielsEnAttente, dateLimiteArgumentaires, envoiMailsActif, listerComptesDesactives, listerEnseignants, listerEtudiants, type Utilisateur } from "@/lib/db";
 import { estAdmin, utilisateurCourant } from "@/lib/session";
 import { ANNEES } from "@/lib/referentiel";
-import { derniereConnexion } from "@/lib/affichage";
+import { argumentairesOuverts, dateJour, derniereConnexion } from "@/lib/affichage";
 
 // Gestion des étudiants (import, ajout) et des affectations aux référents (réservé à l'administrateur).
 export default async function Affectations() {
@@ -23,6 +23,7 @@ export default async function Affectations() {
   const tousParcours = tousLesReferentiels().flatMap((r) => r.parcours).filter((p, i, l) => l.findIndex((q) => q.code === p.code) === i);
   const parcoursDisponibles = await parcoursProposes();
   const mailsActifs = await envoiMailsActif();
+  const limiteArg = await dateLimiteArgumentaires();
 
   return (
     <>
@@ -69,6 +70,35 @@ export default async function Affectations() {
           <button className="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-primary-soft">
             {mailsActifs ? "Désactiver" : "Activer"}
           </button>
+        </form>
+
+        {/* Date limite de modification des argumentaires (même publiés), par exemple le début des soutenances. */}
+        <form
+          action={definirDateLimiteArgumentairesAction}
+          className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm"
+        >
+          <span>
+            Argumentaires modifiables par les étudiant·e·s, même publiés :{" "}
+            {!limiteArg ? (
+              <span className="text-muted">sans date limite</span>
+            ) : argumentairesOuverts(limiteArg) ? (
+              <span className="font-medium text-emerald-700">jusqu&apos;au {dateJour(limiteArg)} inclus</span>
+            ) : (
+              <span className="font-medium text-amber-700">non, la date limite ({dateJour(limiteArg)}) est dépassée</span>
+            )}
+          </span>
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">
+              Dernier jour
+              <input type="date" name="date" required defaultValue={limiteArg ?? ""} className="rounded-md border border-line px-2 py-1" />
+            </label>
+            <button className="rounded-md border border-line px-3 py-1.5 hover:bg-primary-soft">Enregistrer</button>
+            {limiteArg && (
+              <button name="retirer" value="1" formNoValidate className="rounded-md border border-line px-3 py-1.5 hover:bg-primary-soft">
+                Retirer la date
+              </button>
+            )}
+          </span>
         </form>
 
         {/* Parcours des référentiels : chacun activé (proposé dans les listes de choix) ou masqué. */}

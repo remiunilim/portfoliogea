@@ -8,6 +8,7 @@ import {
   getArgumentaires,
   getCommentaires,
   getDepots,
+  dateLimiteArgumentaires,
   getRendezVous,
   getNotesEpreuves,
   getDerniereConsultation,
@@ -75,6 +76,7 @@ export default async function PagePortfolio(props: PageProps<"/portfolio/[etudia
     ref,
     evaluationsPairs: await getEvaluationsPairs(etudiantId),
     droits,
+    dateLimiteArgumentaires: await dateLimiteArgumentaires(),
   };
 
   // Tant que le dépôt n'est pas publié par l'étudiant·e, le référent ne doit rien en voir : les

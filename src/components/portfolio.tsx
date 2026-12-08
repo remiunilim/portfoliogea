@@ -46,10 +46,12 @@ import {
   type Epreuve,
 } from "@/lib/notation";
 import {
+  argumentairesOuverts,
   cleDepot,
   couleurCompetence,
   COULEURS_EVALUATION,
   dateCourte,
+  dateJour,
   dateRelative,
   depotsPublieSet,
   LIBELLES_JOURNAL,
@@ -89,6 +91,8 @@ export type DonneesPortfolio = {
   evaluationsPairs: (EvaluationPair & { evaluateur_nom: string })[];
   // Ce que la personne connectée peut voir et faire sur ce portfolio.
   droits: DroitsPortfolio;
+  // Dernier jour (AAAA-MM-JJ, inclus) de modification des argumentaires ; null : pas de limite.
+  dateLimiteArgumentaires?: string | null;
 };
 
 export type DroitsPortfolio = {
@@ -326,6 +330,7 @@ export function VueCompetence({
   const pairEval = donnees.evaluationsPairs.find((e) => e.annee === annee && e.competence === competence.code);
   const cellule = { etudiantId: etudiant.id, annee, competence: competence.code };
   const publie = depotsPublieSet(donnees.depots).has(cleDepot(annee, competence.code));
+  const limiteArg = donnees.dateLimiteArgumentaires ?? null;
   const visibleParReferent = modifiable || publie;
   const argumentaire = donnees.argumentaires.find((a) => a.annee === annee && a.competence === competence.code);
   const traces = visibleParReferent ? donnees.traces.filter((t) => t.annee === annee && t.competence === competence.code) : [];
@@ -362,8 +367,29 @@ export function VueCompetence({
             </span>
           }
         >
-          {modifiable ? (
-            <FormArgumentaire {...cellule} texte={argumentaire?.texte ?? ""} publie={publie} />
+          {modifiable && argumentairesOuverts(limiteArg) ? (
+            <>
+              <FormArgumentaire {...cellule} texte={argumentaire?.texte ?? ""} publie={publie} />
+              {limiteArg && (
+                <p className="mt-2 text-xs text-muted">
+                  Argumentaire modifiable, même après publication, jusqu&apos;au <strong>{dateJour(limiteArg)}</strong> inclus.
+                </p>
+              )}
+            </>
+          ) : modifiable ? (
+            <>
+              <p className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Date limite dépassée ({dateJour(limiteArg!)}) : l&apos;argumentaire n&apos;est plus modifiable.
+              </p>
+              {argumentaire?.texte ? (
+                <>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{argumentaire.texte}</p>
+                  <p className="mt-3 text-xs text-muted">{nbMots(argumentaire.texte)} mots</p>
+                </>
+              ) : (
+                <p className="text-sm text-muted">Aucun argumentaire déposé.</p>
+              )}
+            </>
           ) : !visibleParReferent ? (
             <p className="text-sm text-muted">Brouillon non publié : l&apos;étudiant·e n&apos;a pas encore partagé ce dépôt.</p>
           ) : argumentaire?.texte ? (

@@ -9,6 +9,8 @@ import {
   creerUtilisateur,
   definirParcoursMasque,
   definirEnvoiMailsActif,
+  dateLimiteArgumentaires,
+  definirDateLimiteArgumentaires,
   definirPreferenceCourriel,
   definirReferent,
   emailExiste,
@@ -68,6 +70,7 @@ import {
   type CritereNotation,
   type Malus,
 } from "@/lib/notation";
+import { argumentairesOuverts, dateJour } from "@/lib/affichage";
 import { analyserImport, appliquerImport, lireFichier, type LigneApercu } from "@/lib/import-etudiants";
 import { consommerJetonInscription, emailDuJetonInscription, envoyerLienConnexion } from "@/lib/lien-connexion";
 import { appliquerImportZip } from "@/lib/transfert";
@@ -282,6 +285,10 @@ export async function sauverPresentation(_: EtatFormulaire, formData: FormData):
 export async function sauverArgumentaire(_: EtatFormulaire, formData: FormData): Promise<EtatFormulaire> {
   const ctx = await contexteDepot(formData);
   if ("erreur" in ctx) return { ok: false, message: ctx.erreur! };
+  const limite = await dateLimiteArgumentaires();
+  if (!argumentairesOuverts(limite)) {
+    return { ok: false, message: `Les argumentaires ne sont plus modifiables : la date limite (${dateJour(limite!)}) est dépassée.` };
+  }
   const nouveau = texte(formData, "texte");
   const avant = (await getArgumentaires(ctx.etudiantId)).find(
     (a) => a.annee === ctx.annee && a.competence === ctx.competence,
@@ -690,6 +697,15 @@ export async function definirEnvoiMailsActifAction(formData: FormData) {
   const u = await utilisateurCourant();
   if (!estAdmin(u)) return;
   await definirEnvoiMailsActif(formData.get("actif") === "1");
+  refresh();
+}
+
+export async function definirDateLimiteArgumentairesAction(formData: FormData) {
+  const u = await utilisateurCourant();
+  if (!estAdmin(u)) return;
+  const jour = String(formData.get("date") ?? "");
+  const valide = /^\d{4}-\d{2}-\d{2}$/.test(jour) && !Number.isNaN(Date.parse(jour));
+  await definirDateLimiteArgumentaires(formData.get("retirer") === "1" || !valide ? null : jour);
   refresh();
 }
 
